@@ -1,23 +1,32 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { createRegistry, IntegrationError, type AdapterRegistry, type AnyAdapter } from "@loupe/connectors";
-import type { Db } from "@loupe/db";
+import { schema, type Db } from "@loupe/db";
 import {
   addDesignSource,
+  createAuth,
   createVault,
-  ensureDefaultWorkspace,
+  deleteDesignSource,
+  deleteUserAndData,
+  disconnectIntegration,
   findActiveIntegration,
   getDesignSource,
+  getFlow,
+  getOrCreateWorkspace,
   listDesignSources,
+  listFlows,
   listIntegrations,
+  renameWorkspace,
   saveOAuthIntegration,
   signState,
   syncDesignSource,
   UserFacingError,
   verifyState,
+  workspaceOverview,
+  type Auth,
   type ServiceDeps,
   type Workspace,
 } from "@loupe/services";
@@ -36,14 +45,22 @@ class HttpError extends Error {
   }
 }
 
-const sha = (s: string) => createHash("sha256").update(s).digest();
+interface RequestCtx {
+  user: { id: string; name: string; email: string; image?: string | null };
+  workspace: Workspace;
+}
+declare module "fastify" {
+  interface FastifyRequest {
+    ctx: RequestCtx;
+  }
+}
 
 export async function buildApp(deps: AppDeps = {}) {
   const config = deps.config ?? loadConfig();
   const registry = deps.registry ?? createRegistry();
-  const app = Fastify({ logger: process.env.NODE_ENV !== "test" && !process.env.VITEST });
+  const app = Fastify({ logger: process.env.NODE_ENV !== "test" && !process.env.VITEST, trustProxy: true });
 
-  await app.register(cors, { origin: config.corsOrigins });
+  await app.register(cors, { origin: config.corsOrigins, credentials: true });
 
   /* ---------- error handling ---------- */
   app.setErrorHandler((err, req, reply) => {
@@ -58,27 +75,52 @@ export async function buildApp(deps: AppDeps = {}) {
     return reply.status(500).send({ error: "Something went wrong" });
   });
 
-  /* ---------- helpers ---------- */
+  /* ---------- wiring ---------- */
+  const vault = config.encryptionKey ? createVault(config.encryptionKey) : undefined;
+  const auth: Auth | undefined =
+    deps.db && vault && config.authSecret
+      ? createAuth({
+          db: deps.db,
+          vault,
+          baseURL: config.webUrl,
+          secret: config.authSecret,
+          trustedOrigins: config.corsOrigins,
+          google: config.google,
+          figma: config.figmaLogin,
+          signupAllowlist: config.signupAllowlist,
+        })
+      : undefined;
+
   function services(): ServiceDeps {
     if (!deps.db) throw new HttpError(503, "Database not configured");
-    if (!config.encryptionKey) throw new HttpError(503, "ENCRYPTION_KEY not configured");
-    return { db: deps.db, vault: createVault(config.encryptionKey), registry, oauthApps: config.oauthApps };
+    if (!vault) throw new HttpError(503, "ENCRYPTION_KEY not configured");
+    return { db: deps.db, vault, registry, oauthApps: config.oauthApps };
   }
 
-  let workspace: Workspace | undefined;
-  async function getWorkspace(): Promise<Workspace> {
-    workspace ??= await ensureDefaultWorkspace(services().db);
-    return workspace;
+  /** Resolve the signed-in user (session cookie) and their workspace. */
+  async function requireUser(req: FastifyRequest) {
+    if (!auth) throw new HttpError(503, "Sign-in is not configured on the server");
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+    if (!session) throw new HttpError(401, "Please sign in");
+    req.ctx = { user: session.user, workspace: await getOrCreateWorkspace(services().db, session.user) };
   }
 
-  /** Guard: Bearer <LOUPE_ACCESS_PASSWORD>. Until user accounts exist, this keeps the data private. */
-  async function requireAccess(req: FastifyRequest, _reply: FastifyReply) {
-    if (!config.accessPassword) {
-      if (config.devOpen) return;
-      throw new HttpError(503, "LOUPE_ACCESS_PASSWORD not configured");
-    }
-    const given = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    if (!timingSafeEqual(sha(given), sha(config.accessPassword))) throw new HttpError(401, "Unauthorized");
+  /* ---------- auth (Better Auth) ---------- */
+  if (auth) {
+    const handler = toNodeHandler(auth);
+    await app.register(async (r) => {
+      // Let Better Auth read the raw request body itself.
+      r.removeAllContentTypeParsers();
+      r.addContentTypeParser("*", (_req, _payload, done) => done(null));
+      r.route({
+        method: ["GET", "POST"],
+        url: "/api/auth/*",
+        handler: async (req, reply) => {
+          reply.hijack();
+          await handler(req.raw, reply.raw);
+        },
+      });
+    });
   }
 
   /* ---------- public ---------- */
@@ -95,21 +137,25 @@ export async function buildApp(deps: AppDeps = {}) {
     return { status: "ok", version: deps.version ?? "dev", db };
   });
 
-  /** Which integrations Loupe supports — the UI renders connect buttons from this. */
-  app.get("/v1/adapters", async () => ({
-    adapters: registry.list().map((meta) => ({ ...meta, configured: meta.auth !== "oauth" || !!config.oauthApps[meta.id] })),
+  /** What the server supports — the UI renders sign-in buttons and integration cards from this. */
+  app.get("/v1/config", async () => ({
+    auth: { enabled: !!auth, email: true, google: !!config.google, figma: !!config.figmaLogin },
+    adapters: registry
+      .list()
+      .map((meta) => ({ ...meta, configured: meta.auth !== "oauth" || !!config.oauthApps[meta.id] })),
   }));
 
-  /** OAuth redirect target (called by the vendor, so not behind the bearer guard; protected by signed state). */
+  /** Integration OAuth redirect target (called by the vendor; protected by signed state, not the session). */
   app.get("/v1/oauth/:adapterId/callback", async (req, reply) => {
     const { adapterId } = req.params as { adapterId: string };
     const q = req.query as { code?: string; state?: string; error?: string };
     const back = (params: Record<string, string>) =>
-      reply.redirect(`${config.webUrl}/${adapterId}?${new URLSearchParams(params)}`);
+      reply.redirect(`${config.webUrl}/integrations?${new URLSearchParams({ adapter: adapterId, ...params })}`);
 
     if (q.error) return back({ error: "Connection was cancelled." });
-    const state = q.state && config.encryptionKey ? verifyState<{ orgId: string; adapterId: string }>(q.state, config.encryptionKey) : null;
-    if (!state || state.adapterId !== adapterId || !q.code) return back({ error: "Link expired. Please try connecting again." });
+    const state =
+      q.state && config.encryptionKey ? verifyState<{ orgId: string; adapterId: string }>(q.state, config.encryptionKey) : null;
+    if (!state || state.adapterId !== adapterId || !q.code) return back({ error: "That link expired. Please try connecting again." });
 
     const adapter = registry.get<AnyAdapter>(adapterId);
     const oauth = "oauth" in adapter ? adapter.oauth : undefined;
@@ -126,58 +172,97 @@ export async function buildApp(deps: AppDeps = {}) {
     }
   });
 
-  /* ---------- protected ---------- */
+  /* ---------- signed-in routes ---------- */
   await app.register(async (r) => {
-    r.addHook("onRequest", requireAccess);
+    r.addHook("onRequest", requireUser);
 
-    r.get("/v1/integrations", async () => {
-      const ws = await getWorkspace();
-      return { integrations: await listIntegrations(services().db, ws.orgId) };
+    r.get("/v1/me", async (req) => ({
+      user: req.ctx.user,
+      workspace: { id: req.ctx.workspace.orgId, name: req.ctx.workspace.name, role: req.ctx.workspace.role },
+      overview: await workspaceOverview(services().db, req.ctx.workspace.orgId),
+    }));
+
+    r.patch("/v1/me", async (req) => {
+      const body = z.object({ name: z.string().trim().min(1).max(80) }).parse(req.body);
+      await services().db.update(schema.users).set({ name: body.name }).where(eq(schema.users.id, req.ctx.user.id));
+      return { ok: true };
     });
 
-    /** Begin OAuth: returns the vendor consent URL with a signed, expiring state. */
+    r.delete("/v1/me", async (req) => {
+      await deleteUserAndData(services().db, req.ctx.user.id);
+      return { ok: true };
+    });
+
+    r.patch("/v1/workspace", async (req) => {
+      const body = z.object({ name: z.string().trim().min(1).max(80) }).parse(req.body);
+      if (req.ctx.workspace.role !== "owner") throw new HttpError(403, "Only the owner can rename the workspace");
+      await renameWorkspace(services().db, req.ctx.workspace.orgId, body.name);
+      return { ok: true };
+    });
+
+    /* integrations */
+    r.get("/v1/integrations", async (req) => ({
+      integrations: (await listIntegrations(services().db, req.ctx.workspace.orgId)).filter((i) => i.active),
+    }));
+
+    r.delete("/v1/integrations/:id", async (req) => {
+      const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+      if (!(await disconnectIntegration(services().db, req.ctx.workspace.orgId, id))) throw new HttpError(404, "Not found");
+      return { ok: true };
+    });
+
+    /** Begin integration OAuth: returns the vendor consent URL with a signed, expiring state. */
     r.post("/v1/oauth/:adapterId/start", async (req) => {
       const { adapterId } = req.params as { adapterId: string };
       const adapter = registry.get<AnyAdapter>(adapterId);
       const oauth = "oauth" in adapter ? adapter.oauth : undefined;
       const oauthApp = config.oauthApps[adapterId];
       if (!oauth || !oauthApp) throw new HttpError(400, `${adapter.meta.name} isn't configured on the server yet.`);
-      const ws = await getWorkspace();
-      services(); // ensures encryption key present
-      const state = signState({ orgId: ws.orgId, adapterId }, config.encryptionKey!);
+      services();
+      const state = signState({ orgId: req.ctx.workspace.orgId, adapterId }, config.encryptionKey!);
       return { url: oauth.authorizeUrl(oauthApp, state) };
     });
 
-    r.get("/v1/design-sources", async () => {
-      const ws = await getWorkspace();
-      return { sources: await listDesignSources(services(), ws.orgId) };
-    });
+    /* design files */
+    r.get("/v1/design-sources", async (req) => ({ sources: await listDesignSources(services(), req.ctx.workspace.orgId) }));
 
-    /** Add a design file by link and import it immediately. */
     r.post("/v1/design-sources", async (req) => {
       const body = z.object({ file: z.string().min(1).max(2000), adapterId: z.string().default("figma") }).parse(req.body);
       const svc = services();
-      const ws = await getWorkspace();
+      const ws = req.ctx.workspace;
       const integration = await findActiveIntegration(svc.db, ws.orgId, body.adapterId);
       if (!integration) throw new HttpError(400, "Connect Figma first.");
       const source = await addDesignSource(svc, { ...ws, integrationId: integration.id, adapterId: body.adapterId, file: body.file });
-      // Free tier: sync inline. Larger files move to the job queue later.
-      const sync = await syncDesignSource(svc, source.id, ws.orgId);
+      const sync = await syncDesignSource(svc, source.id, ws.orgId); // free tier: inline
       return { source: { id: source.id }, sync };
     });
 
     r.get("/v1/design-sources/:id", async (req) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-      const ws = await getWorkspace();
-      const found = await getDesignSource(services(), id, ws.orgId);
+      const found = await getDesignSource(services(), id, req.ctx.workspace.orgId);
       if (!found) throw new HttpError(404, "Design file not found");
       return found;
     });
 
     r.post("/v1/design-sources/:id/sync", async (req) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-      const ws = await getWorkspace();
-      return { sync: await syncDesignSource(services(), id, ws.orgId) };
+      return { sync: await syncDesignSource(services(), id, req.ctx.workspace.orgId) };
+    });
+
+    r.delete("/v1/design-sources/:id", async (req) => {
+      const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+      if (!(await deleteDesignSource(services().db, req.ctx.workspace.orgId, id))) throw new HttpError(404, "Not found");
+      return { ok: true };
+    });
+
+    /* flows */
+    r.get("/v1/flows", async (req) => ({ flows: await listFlows(services().db, req.ctx.workspace.orgId) }));
+
+    r.get("/v1/flows/:id", async (req) => {
+      const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+      const flow = await getFlow(services().db, req.ctx.workspace.orgId, id);
+      if (!flow) throw new HttpError(404, "Flow not found");
+      return { flow };
     });
   });
 

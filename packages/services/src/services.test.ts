@@ -6,7 +6,7 @@ import { AdapterRegistry, parseFigmaFileKey, type DesignAdapter, type DesignSnap
 import {
   addDesignSource,
   createVault,
-  ensureDefaultWorkspace,
+  getOrCreateWorkspace,
   getCredentials,
   getDesignSource,
   listIntegrations,
@@ -101,8 +101,16 @@ describe("services against Postgres", () => {
   });
   afterEach(async () => close());
 
+  async function makeUser(email = "a@test.dev") {
+    const [existing] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    await db.insert(schema.users).values({ id, name: "Ada Lovelace", email });
+    return { id, name: "Ada Lovelace", email };
+  }
+
   async function connect(expiresAt?: string) {
-    const ws = await ensureDefaultWorkspace(db);
+    const ws = await getOrCreateWorkspace(db, await makeUser());
     const integ = await saveOAuthIntegration(deps, {
       orgId: ws.orgId,
       adapterId: "figma",
@@ -111,10 +119,14 @@ describe("services against Postgres", () => {
     return { ws, integ };
   }
 
-  it("creates the default workspace once", async () => {
-    const a = await ensureDefaultWorkspace(db);
-    const b = await ensureDefaultWorkspace(db);
+  it("creates one personal workspace per user", async () => {
+    const u = await makeUser();
+    const a = await getOrCreateWorkspace(db, u);
+    const b = await getOrCreateWorkspace(db, u);
     expect(a).toEqual(b);
+    expect(a.name).toBe("Ada's workspace");
+    const other = await getOrCreateWorkspace(db, await makeUser("b@test.dev"));
+    expect(other.orgId).not.toBe(a.orgId);
   });
 
   it("stores encrypted credentials and upserts by account", async () => {

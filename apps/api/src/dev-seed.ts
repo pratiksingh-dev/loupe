@@ -1,12 +1,22 @@
 import { eq } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
-import { createVault, ensureDefaultWorkspace, saveOAuthIntegration } from "@loupe/services";
+import { createAuth, createVault, getOrCreateWorkspace, saveOAuthIntegration } from "@loupe/services";
 
-/** Sample data for local UI work: a "connected" Figma account and one imported file. Idempotent. */
-export async function seedDevData(db: Db, encryptionKey: string) {
-  const ws = await ensureDefaultWorkspace(db);
+/** Local-only sample account. Sign in at http://localhost:3100/login with these. */
+export const DEV_USER = { email: "dev@loupe.local", password: "loupe-dev-password", name: "Dev Designer" };
+
+/** Sample data for local UI work: a dev account with a "connected" Figma and one imported file. Idempotent. */
+export async function seedDevData(db: Db) {
+  const vault = createVault(process.env.ENCRYPTION_KEY!);
+  let [user] = await db.select().from(schema.users).where(eq(schema.users.email, DEV_USER.email));
+  if (!user) {
+    const auth = createAuth({ db, vault, baseURL: process.env.WEB_URL!, secret: process.env.BETTER_AUTH_SECRET! });
+    await auth.api.signUpEmail({ body: DEV_USER });
+    [user] = await db.select().from(schema.users).where(eq(schema.users.email, DEV_USER.email));
+  }
+  const ws = await getOrCreateWorkspace(db, user!);
   const integ = await saveOAuthIntegration(
-    { db, vault: createVault(encryptionKey) },
+    { db, vault },
     { orgId: ws.orgId, adapterId: "figma", tokens: { accessToken: "dev-fake", accountId: "dev", accountName: "Dev Designer" } },
   );
 
@@ -16,7 +26,8 @@ export async function seedDevData(db: Db, encryptionKey: string) {
   const [source] = await db
     .insert(schema.designSources)
     .values({
-      ...ws,
+      orgId: ws.orgId,
+      projectId: ws.projectId,
       integrationId: integ.id,
       externalKey: "DevSampleFile01",
       name: "Checkout redesign (sample)",
@@ -40,7 +51,7 @@ export async function seedDevData(db: Db, encryptionKey: string) {
       name: "Checkout",
       startNodeId: id("Cart"),
       graph: {
-        nodeIds: ["Cart", "Address", "Delivery slot", "Payment", "Order placed", "Coupon sheet"].map(id),
+        nodeIds: names.map(id),
         edges: [
           { from: id("Cart"), to: id("Address") },
           { from: id("Address"), to: id("Delivery slot") },
@@ -59,5 +70,5 @@ export async function seedDevData(db: Db, encryptionKey: string) {
       graph: { nodeIds: [id("Order placed"), id("Payment")], edges: [{ from: id("Order placed"), to: id("Payment") }] },
     },
   ]);
-  console.log("dev seed: sample Figma file inserted");
+  console.log(`dev seed: sign in as ${DEV_USER.email} / ${DEV_USER.password}`);
 }

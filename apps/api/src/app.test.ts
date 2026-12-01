@@ -5,8 +5,7 @@ import { AdapterRegistry, amplitudeAdapter, parseFigmaFileKey, type DesignAdapte
 import { buildApp } from "./app.js";
 import type { ApiConfig } from "./config.js";
 
-const PASSWORD = "correct horse battery staple";
-const auth = { authorization: `Bearer ${PASSWORD}` };
+const WEB = "https://web.test";
 
 const fakeFigma: DesignAdapter = {
   meta: { id: "figma", name: "Figma", kind: "design", capabilities: ["design"], auth: "oauth" },
@@ -34,39 +33,23 @@ const fakeFigma: DesignAdapter = {
 
 function config(overrides: Partial<ApiConfig> = {}): ApiConfig {
   return {
-    accessPassword: PASSWORD,
-    devOpen: false,
     encryptionKey: "encryption-key-for-tests-123",
+    authSecret: "auth-secret-for-tests-0123456789abcdef",
     publicApiUrl: "https://api.test",
-    webUrl: "https://web.test",
-    corsOrigins: ["https://web.test"],
+    webUrl: WEB,
+    corsOrigins: [WEB],
     oauthApps: { figma: { clientId: "cid", clientSecret: "sec", redirectUri: "https://api.test/v1/oauth/figma/callback" } },
     ...overrides,
   };
 }
 
 describe("api without database", () => {
-  it("reports health", async () => {
+  it("reports health and config", async () => {
     const app = await buildApp({ config: config() });
-    const res = await app.inject({ method: "GET", url: "/health" });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ status: "ok", db: "not_configured" });
-  });
-
-  it("lists adapters with configured flag", async () => {
-    const app = await buildApp({ config: config() });
-    const res = await app.inject({ method: "GET", url: "/v1/adapters" });
-    const adapters = res.json().adapters as { id: string; configured: boolean }[];
-    expect(adapters.map((a) => [a.id, a.configured])).toEqual([
-      ["figma", true],
-      ["amplitude", true],
-    ]);
-  });
-
-  it("refuses protected routes when no password is configured", async () => {
-    const app = await buildApp({ config: config({ accessPassword: undefined }) });
-    const res = await app.inject({ method: "GET", url: "/v1/integrations" });
-    expect(res.statusCode).toBe(503);
+    expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", db: "not_configured" });
+    const cfg = (await app.inject({ method: "GET", url: "/v1/config" })).json();
+    expect(cfg.auth.enabled).toBe(false);
+    expect(cfg.adapters.map((a: { id: string }) => a.id)).toEqual(["figma", "amplitude"]);
   });
 });
 
@@ -88,74 +71,120 @@ describe("api with database", () => {
     await close();
   });
 
-  it("rejects requests without the access password", async () => {
-    expect((await app.inject({ method: "GET", url: "/v1/integrations" })).statusCode).toBe(401);
-    expect(
-      (await app.inject({ method: "GET", url: "/v1/integrations", headers: { authorization: "Bearer nope" } })).statusCode,
-    ).toBe(401);
-  });
-
-  async function connectFigma() {
-    const start = await app.inject({ method: "POST", url: "/v1/oauth/figma/start", headers: auth });
-    expect(start.statusCode).toBe(200);
-    const state = new URL(start.json().url).searchParams.get("state")!;
-    return app.inject({
-      method: "GET",
-      url: `/v1/oauth/figma/callback?code=good-code&state=${encodeURIComponent(state)}`,
+  /** Sign up over HTTP (as the browser would via the web proxy) and return the session cookie. */
+  async function signUp(email: string, name = "Ada Lovelace") {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-up/email",
+      headers: { origin: WEB, "content-type": "application/json" },
+      payload: { email, password: "correct-horse-1", name },
     });
+    expect(res.statusCode).toBe(200);
+    const raw = res.headers["set-cookie"];
+    const cookies = (Array.isArray(raw) ? raw : [raw]).filter(Boolean) as string[];
+    return { cookie: cookies.map((c) => c.split(";")[0]).join("; ") };
   }
 
-  it("completes the OAuth round-trip", async () => {
-    const cb = await connectFigma();
-    expect(cb.statusCode).toBe(302);
-    expect(cb.headers.location).toBe("https://web.test/figma?connected=1");
+  const as = (cookie: string) => ({ cookie });
 
-    const list = await app.inject({ method: "GET", url: "/v1/integrations", headers: auth });
-    expect(list.json().integrations).toEqual([expect.objectContaining({ adapterId: "figma", displayName: "pratik" })]);
+  it("requires a session for workspace routes", async () => {
+    expect((await app.inject({ method: "GET", url: "/v1/me" })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: { cookie: "better-auth.session_token=nope" } })).statusCode).toBe(401);
   });
 
-  it("rejects forged or missing OAuth state", async () => {
+  it("signs up, returns me + empty overview, and signs out", async () => {
+    const { cookie } = await signUp("ada@test.dev");
+    const me = await app.inject({ method: "GET", url: "/v1/me", headers: as(cookie) });
+    expect(me.statusCode).toBe(200);
+    expect(me.json()).toMatchObject({
+      user: { email: "ada@test.dev", name: "Ada Lovelace" },
+      workspace: { name: "Ada's workspace", role: "owner" },
+      overview: { figmaConnected: false, files: 0, flows: 0 },
+    });
+
+    const out = await app.inject({ method: "POST", url: "/api/auth/sign-out", headers: { ...as(cookie), origin: WEB } });
+    expect(out.statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: as(cookie) })).statusCode).toBe(401);
+  });
+
+  it("signs in with email and password", async () => {
+    await signUp("ada@test.dev");
+    const bad = await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-in/email",
+      headers: { origin: WEB, "content-type": "application/json" },
+      payload: { email: "ada@test.dev", password: "nope-nope-nope" },
+    });
+    expect(bad.statusCode).toBe(401);
+    const good = await app.inject({
+      method: "POST",
+      url: "/api/auth/sign-in/email",
+      headers: { origin: WEB, "content-type": "application/json" },
+      payload: { email: "ada@test.dev", password: "correct-horse-1" },
+    });
+    expect(good.statusCode).toBe(200);
+  });
+
+  async function connectFigma(cookie: string) {
+    const start = await app.inject({ method: "POST", url: "/v1/oauth/figma/start", headers: as(cookie) });
+    expect(start.statusCode).toBe(200);
+    const state = new URL(start.json().url).searchParams.get("state")!;
+    return app.inject({ method: "GET", url: `/v1/oauth/figma/callback?code=good-code&state=${encodeURIComponent(state)}` });
+  }
+
+  it("connects Figma, imports a file, and keeps it private to the workspace", async () => {
+    const ada = await signUp("ada@test.dev");
+    const cb = await connectFigma(ada.cookie);
+    expect(cb.statusCode).toBe(302);
+    expect(cb.headers.location).toBe(`${WEB}/integrations?adapter=figma&connected=1`);
+
+    const imp = await app.inject({
+      method: "POST",
+      url: "/v1/design-sources",
+      headers: as(ada.cookie),
+      payload: { file: "https://www.figma.com/design/AbC123xyz456/Onboarding" },
+    });
+    expect(imp.statusCode).toBe(200);
+
+    const flows = (await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows;
+    expect(flows).toHaveLength(1);
+    expect(flows[0]).toMatchObject({ name: "Onboarding", screens: 2, source: { name: "Onboarding" } });
+    const detail = await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(ada.cookie) });
+    expect(detail.json().flow.steps.map((s: { name: string }) => s.name)).toEqual(["Welcome", "Sign up"]);
+
+    // A second user sees none of it and can't reach it by id.
+    const bob = await signUp("bob@test.dev", "Bob Builder");
+    expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(bob.cookie) })).json().flows).toEqual([]);
+    expect((await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(bob.cookie) })).statusCode).toBe(404);
+    const srcId = (await app.inject({ method: "GET", url: "/v1/design-sources", headers: as(ada.cookie) })).json().sources[0].id;
+    expect((await app.inject({ method: "DELETE", url: `/v1/design-sources/${srcId}`, headers: as(bob.cookie) })).statusCode).toBe(404);
+
+    // Owner can delete their file.
+    expect((await app.inject({ method: "DELETE", url: `/v1/design-sources/${srcId}`, headers: as(ada.cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows).toEqual([]);
+  });
+
+  it("rejects forged OAuth state", async () => {
     const res = await app.inject({ method: "GET", url: "/v1/oauth/figma/callback?code=good-code&state=forged.sig" });
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toContain("error=");
-    const list = await app.inject({ method: "GET", url: "/v1/integrations", headers: auth });
-    expect(list.json().integrations).toEqual([]);
   });
 
-  it("asks to connect Figma before importing", async () => {
-    const res = await app.inject({ method: "POST", url: "/v1/design-sources", headers: auth, payload: { file: "AbC123xyz456" } });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error).toMatch(/Connect Figma/);
-  });
+  it("updates profile and workspace name, disconnects, and deletes the account", async () => {
+    const { cookie } = await signUp("ada@test.dev");
+    await connectFigma(cookie);
+    expect((await app.inject({ method: "PATCH", url: "/v1/me", headers: as(cookie), payload: { name: "Ada L." } })).statusCode).toBe(200);
+    expect(
+      (await app.inject({ method: "PATCH", url: "/v1/workspace", headers: as(cookie), payload: { name: "Growth team" } })).statusCode,
+    ).toBe(200);
+    const me = (await app.inject({ method: "GET", url: "/v1/me", headers: as(cookie) })).json();
+    expect(me).toMatchObject({ user: { name: "Ada L." }, workspace: { name: "Growth team" }, overview: { figmaConnected: true } });
 
-  it("imports a Figma file and returns its flows", async () => {
-    await connectFigma();
+    const [integ] = (await app.inject({ method: "GET", url: "/v1/integrations", headers: as(cookie) })).json().integrations;
+    expect((await app.inject({ method: "DELETE", url: `/v1/integrations/${integ.id}`, headers: as(cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/integrations", headers: as(cookie) })).json().integrations).toEqual([]);
 
-    const bad = await app.inject({
-      method: "POST",
-      url: "/v1/design-sources",
-      headers: auth,
-      payload: { file: "https://example.com/not-figma" },
-    });
-    expect(bad.statusCode).toBe(400);
-
-    const res = await app.inject({
-      method: "POST",
-      url: "/v1/design-sources",
-      headers: auth,
-      payload: { file: "https://www.figma.com/design/AbC123xyz456/Onboarding" },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().sync).toMatchObject({ name: "Onboarding", frames: 2, flows: 1 });
-
-    const list = await app.inject({ method: "GET", url: "/v1/design-sources", headers: auth });
-    const [source] = list.json().sources;
-    expect(source).toMatchObject({ name: "Onboarding", syncStatus: "ok", externalKey: "AbC123xyz456" });
-
-    const detail = await app.inject({ method: "GET", url: `/v1/design-sources/${source.id}`, headers: auth });
-    expect(detail.json().flows[0].steps.map((s: { name: string }) => s.name)).toEqual(["Welcome", "Sign up"]);
-
-    const resync = await app.inject({ method: "POST", url: `/v1/design-sources/${source.id}/sync`, headers: auth });
-    expect(resync.statusCode).toBe(200);
+    expect((await app.inject({ method: "DELETE", url: "/v1/me", headers: as(cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: as(cookie) })).statusCode).toBe(401);
   });
 });

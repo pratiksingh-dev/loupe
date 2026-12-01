@@ -16,6 +16,7 @@
     "@loupe/connectors": "workspace:*",
     "@loupe/core": "workspace:*",
     "@loupe/db": "workspace:*",
+    "better-auth": "^1.7.29",
     "drizzle-orm": "^0.45.4"
   }
 }

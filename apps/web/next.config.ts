@@ -1,8 +1,18 @@
 import type { NextConfig } from "next";
 
+const API_URL = (process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000").replace(/\/$/, "");
+
 const config: NextConfig = {
   // Workspace packages ship TypeScript source; let Next compile them.
   transpilePackages: ["@loupe/core"],
+  images: { remotePatterns: [{ protocol: "https", hostname: "**.figma.com" }, { protocol: "https", hostname: "**.amazonaws.com" }] },
+  async rewrites() {
+    // Sign-in runs on the API but is served from this origin, so session cookies are first-party.
+    return [{ source: "/api/auth/:path*", destination: `${API_URL}/api/auth/:path*` }];
+  },
+  async redirects() {
+    return [{ source: "/figma", destination: "/files", permanent: false }];
+  },
 };
 
 export default config;

@@ -6,6 +6,7 @@ export * from "./types.js";
 export { AdapterRegistry } from "./registry.js";
 export {
   figmaAdapter,
+  FIGMA_DEFAULT_SCOPES,
   figmaOAuth,
   FigmaApiError,
   parseFigmaFileKey,

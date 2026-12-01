@@ -1,0 +1,16 @@
+name: Keep API awake
+
+# Render's free plan sleeps after ~15 min idle; a ping every 10 min keeps
+# sign-in instant. One always-on free service fits within Render's free hours.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping /health
+        run: curl --fail --silent --show-error --max-time 90 --retry 2 https://loupe-api-kkey.onrender.com/health

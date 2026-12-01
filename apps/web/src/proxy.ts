@@ -1,37 +1,27 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 /**
- * Private-beta gate: until user accounts exist, the whole site asks for one
- * shared password (browser's built-in prompt; any username).
- * Disabled when LOUPE_ACCESS_PASSWORD is unset (local dev).
+ * Fast route guard: app pages need a session cookie, otherwise go to /login.
+ * (The cookie is fully verified by the API on every request; this only avoids
+ * rendering app pages for obviously signed-out visitors.)
  */
+const APP_PREFIXES = ["/home", "/flows", "/files", "/integrations", "/settings"];
+const SESSION_COOKIES = ["better-auth.session_token", "__Secure-better-auth.session_token"];
+
 export function proxy(req: NextRequest) {
-  const password = process.env.LOUPE_ACCESS_PASSWORD;
-  if (!password) return NextResponse.next();
+  const { pathname, search } = req.nextUrl;
+  const isApp = APP_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  if (!isApp) return NextResponse.next();
 
-  const header = req.headers.get("authorization") ?? "";
-  if (header.startsWith("Basic ")) {
-    try {
-      const decoded = atob(header.slice(6));
-      const given = decoded.slice(decoded.indexOf(":") + 1);
-      if (safeEqual(given, password)) return NextResponse.next();
-    } catch {
-      /* fall through */
-    }
-  }
-  return new NextResponse("Authentication required", {
-    status: 401,
-    headers: { "WWW-Authenticate": 'Basic realm="Loupe", charset="UTF-8"' },
-  });
-}
+  const hasSession = SESSION_COOKIES.some((name) => req.cookies.has(name));
+  if (hasSession) return NextResponse.next();
 
-function safeEqual(a: string, b: string) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+  const url = req.nextUrl.clone();
+  url.pathname = "/login";
+  url.search = `?next=${encodeURIComponent(pathname + search)}`;
+  return NextResponse.redirect(url);
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/home/:path*", "/flows/:path*", "/files/:path*", "/integrations/:path*", "/settings/:path*"],
 };
