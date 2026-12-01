@@ -15,11 +15,13 @@ export function AuthForm({
   providers,
   next,
   initialError,
+  initialEmail,
 }: {
   mode: Mode;
-  providers: { google: boolean; figma: boolean };
+  providers: { google: boolean; figma: boolean; emailVerification?: boolean };
   next: string;
   initialError?: string;
+  initialEmail?: string;
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | undefined>(initialError);
@@ -38,11 +40,15 @@ export function AuthForm({
       mode === "signup"
         ? await authClient.signUp.email({ email, password, name: String(form.get("name") || email.split("@")[0]) })
         : await authClient.signIn.email({ email, password });
+    const verifyUrl = `/verify-email?${new URLSearchParams({ email, sent: "1", next: dest })}`;
     if (res.error) {
+      // Unverified account: sign-in just emailed a fresh code.
+      if (res.error.status === 403 && /verif/i.test(res.error.message ?? res.error.code ?? "")) return router.push(verifyUrl);
       setPending(null);
       setError(friendly(res.error.status, res.error.message, mode));
       return;
     }
+    if (mode === "signup" && providers.emailVerification) return router.push(verifyUrl);
     router.push(dest);
     router.refresh();
   }
@@ -103,9 +109,21 @@ export function AuthForm({
           </Field>
         )}
         <Field label="Work email" htmlFor="email">
-          <Input id="email" name="email" type="email" autoComplete="email" placeholder="you@company.com" required />
+          <Input id="email" name="email" type="email" autoComplete="email" placeholder="you@company.com" defaultValue={initialEmail} required />
         </Field>
-        <Field label="Password" htmlFor="password" hint={mode === "signup" ? "At least 8 characters." : undefined}>
+        <Field
+          label="Password"
+          htmlFor="password"
+          hint={
+            mode === "signup" ? (
+              "At least 8 characters."
+            ) : providers.emailVerification ? (
+              <Link href="/forgot-password" className="font-medium text-accent hover:underline">
+                Forgot password?
+              </Link>
+            ) : undefined
+          }
+        >
           <div className="relative">
             <Input
               id="password"

@@ -14,6 +14,7 @@ env.ENCRYPTION_KEY ??= "local-dev-encryption-key-not-secret";
 env.BETTER_AUTH_SECRET ??= "local-dev-auth-secret-not-secret-0123456789";
 env.WEB_URL ??= "http://localhost:3100";
 env.CORS_ORIGINS ??= env.WEB_URL;
+env.LOUPE_DEV_EMAIL ??= "true"; // verification codes print to this terminal
 
 const conn = env.DATABASE_URL ? createDb() : await createTestDb(env.PGLITE_DIR ?? ".data/pglite");
 if (env.LOUPE_DEV_SEED === "true") await seedDevData(conn.db);

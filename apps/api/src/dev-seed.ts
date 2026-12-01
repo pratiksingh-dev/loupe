@@ -12,6 +12,7 @@ export async function seedDevData(db: Db) {
   if (!user) {
     const auth = createAuth({ db, vault, baseURL: process.env.WEB_URL!, secret: process.env.BETTER_AUTH_SECRET! });
     await auth.api.signUpEmail({ body: DEV_USER });
+    await db.update(schema.users).set({ emailVerified: true }).where(eq(schema.users.email, DEV_USER.email));
     [user] = await db.select().from(schema.users).where(eq(schema.users.email, DEV_USER.email));
   }
   const ws = await getOrCreateWorkspace(db, user!);

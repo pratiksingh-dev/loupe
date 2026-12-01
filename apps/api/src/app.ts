@@ -77,6 +77,8 @@ export async function buildApp(deps: AppDeps = {}) {
 
   /* ---------- wiring ---------- */
   const vault = config.encryptionKey ? createVault(config.encryptionKey) : undefined;
+  /** Verification is on when a real email provider is configured (or forced in local dev). */
+  const emailVerification = config.email.kind !== "console" || !!config.devEmail;
   const auth: Auth | undefined =
     deps.db && vault && config.authSecret
       ? createAuth({
@@ -88,6 +90,7 @@ export async function buildApp(deps: AppDeps = {}) {
           google: config.google,
           figma: config.figmaLogin,
           signupAllowlist: config.signupAllowlist,
+          email: emailVerification ? config.email : undefined,
         })
       : undefined;
 
@@ -102,6 +105,7 @@ export async function buildApp(deps: AppDeps = {}) {
     if (!auth) throw new HttpError(503, "Sign-in is not configured on the server");
     const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
     if (!session) throw new HttpError(401, "Please sign in");
+    if (emailVerification && !session.user.emailVerified) throw new HttpError(403, "EMAIL_NOT_VERIFIED");
     req.ctx = { user: session.user, workspace: await getOrCreateWorkspace(services().db, session.user) };
   }
 
@@ -139,7 +143,7 @@ export async function buildApp(deps: AppDeps = {}) {
 
   /** What the server supports — the UI renders sign-in buttons and integration cards from this. */
   app.get("/v1/config", async () => ({
-    auth: { enabled: !!auth, email: true, google: !!config.google, figma: !!config.figmaLogin },
+    auth: { enabled: !!auth, email: true, emailVerification, google: !!config.google, figma: !!config.figmaLogin },
     adapters: registry
       .list()
       .map((meta) => ({ ...meta, configured: meta.auth !== "oauth" || !!config.oauthApps[meta.id] })),

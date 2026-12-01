@@ -50,6 +50,12 @@ services:
         sync: false
       - key: SIGNUP_ALLOWLIST
         sync: false # optional: comma-separated emails / @domains; empty = anyone can sign up
+      - key: BREVO_API_KEY
+        sync: false # sends verification + password-reset codes; setting it turns email verification on
+      - key: EMAIL_FROM
+        sync: false # e.g. "Loupe <you@gmail.com>" — must be a sender verified in Brevo
+      - key: FIGMA_SIGNIN
+        sync: false # optional: "false" hides "Continue with Figma" (e.g. while the Figma app is in Draft)
 
   - type: keyvalue
     name: loupe-redis

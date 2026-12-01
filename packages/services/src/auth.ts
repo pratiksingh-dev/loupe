@@ -3,16 +3,18 @@
  * Users live in our own Postgres. Every new user gets a personal workspace, and
  * signing in with Figma also connects Figma as an integration (one step fewer).
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
+import { emailOTP } from "better-auth/plugins/email-otp";
 import { schema, type Db } from "@loupe/db";
 import { FIGMA_DEFAULT_SCOPES } from "@loupe/connectors";
 import type { Vault } from "./crypto.js";
 import { saveOAuthIntegration } from "./integrations.js";
 import { getOrCreateWorkspace } from "./workspace.js";
+import { otpEmail, type EmailSender } from "./email.js";
 
 export interface AuthConfig {
   db: Db;
@@ -25,7 +27,13 @@ export interface AuthConfig {
   figma?: { clientId: string; clientSecret: string; scopes?: string[] };
   /** If set, only these emails / "@domain.com" entries may sign up. */
   signupAllowlist?: string[];
+  /** Sends verification / password-reset codes. Without it, email verification is off. */
+  email?: EmailSender;
+  /** Require a verified email before password users can sign in (default: true when email is set). */
+  requireEmailVerification?: boolean;
 }
+
+export const OTP_MINUTES = 10;
 
 export function isAllowedEmail(email: string, allowlist?: string[]) {
   if (!allowlist?.length) return true;
@@ -38,6 +46,28 @@ export function isAllowedEmail(email: string, allowlist?: string[]) {
 
 export function createAuth(cfg: AuthConfig) {
   const { db } = cfg;
+  const requireVerification = !!cfg.email && cfg.requireEmailVerification !== false;
+
+  const plugins = [];
+  if (cfg.email) {
+    const email = cfg.email;
+    plugins.push(
+      emailOTP({
+        otpLength: 6,
+        expiresIn: OTP_MINUTES * 60,
+        allowedAttempts: 5,
+        overrideDefaultEmailVerification: true, // codes instead of links
+        async sendVerificationOTP({ email: to, otp, type }) {
+          try {
+            await email.send(otpEmail(to, otp, type, OTP_MINUTES));
+          } catch (e) {
+            console.error("failed to send OTP email", e);
+            throw new APIError("INTERNAL_SERVER_ERROR", { message: "We couldn't send the email. Please try again in a minute." });
+          }
+        },
+      }),
+    );
+  }
 
   return betterAuth({
     baseURL: cfg.baseURL,
@@ -53,7 +83,17 @@ export function createAuth(cfg: AuthConfig) {
         verification: schema.verifications,
       },
     }),
-    emailAndPassword: { enabled: true, minPasswordLength: 8, autoSignIn: true },
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      autoSignIn: !requireVerification,
+      requireEmailVerification: requireVerification,
+    },
+    emailVerification: {
+      sendOnSignUp: requireVerification,
+      sendOnSignIn: requireVerification, // unverified users get a fresh code when they try to sign in
+      autoSignInAfterVerification: true,
+    },
     socialProviders: cfg.google
       ? { google: { clientId: cfg.google.clientId, clientSecret: cfg.google.clientSecret, prompt: "select_account" } }
       : {},
@@ -69,7 +109,9 @@ export function createAuth(cfg: AuthConfig) {
     advanced: {
       database: { generateId: () => crypto.randomUUID() },
     },
-    plugins: cfg.figma
+    plugins: [
+      ...plugins,
+      ...(cfg.figma
       ? [
           genericOAuth({
             config: [
@@ -99,7 +141,8 @@ export function createAuth(cfg: AuthConfig) {
             ],
           }),
         ]
-      : [],
+      : []),
+    ],
     databaseHooks: {
       user: {
         create: {
@@ -115,8 +158,16 @@ export function createAuth(cfg: AuthConfig) {
         },
       },
       account: {
-        // Signing in with Figma also connects Figma for importing files.
-        create: { after: async (account) => linkFigmaIntegration(cfg, account) },
+        create: {
+          // Pre-hijack guard: if Google/Figma proves ownership of an email whose password
+          // account was never verified, drop that password (someone else may have set it).
+          before: async (account) => {
+            if (account.providerId !== "credential") await dropUnverifiedPassword(cfg.db, account.userId);
+            return { data: account };
+          },
+          // Signing in with Figma also connects Figma for importing files.
+          after: async (account) => linkFigmaIntegration(cfg, account),
+        },
         update: { after: async (account) => linkFigmaIntegration(cfg, account) },
       },
     },
@@ -151,4 +202,11 @@ async function linkFigmaIntegration(
       },
     },
   );
+}
+
+async function dropUnverifiedPassword(db: Db, userId: string) {
+  const [user] = await db.select({ verified: schema.users.emailVerified }).from(schema.users).where(eq(schema.users.id, userId));
+  if (user && !user.verified) {
+    await db.delete(schema.accounts).where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
+  }
 }

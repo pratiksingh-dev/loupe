@@ -1,4 +1,5 @@
 import type { OAuthAppConfig } from "@loupe/connectors";
+import { createEmailSender, type EmailSender } from "@loupe/services";
 
 export interface ApiConfig {
   /** Secret for encrypting stored integration credentials and signing OAuth state. */
@@ -15,6 +16,10 @@ export interface ApiConfig {
   /** Figma "Sign in with Figma" (same Figma app, different redirect URL). */
   figmaLogin?: { clientId: string; clientSecret: string; scopes?: string[] };
   signupAllowlist?: string[];
+  /** Verification / reset codes. "console" (no provider configured) only verifies when devEmail is on. */
+  email: EmailSender;
+  /** Local dev: require verification even with the console sender (codes print to the logs). */
+  devEmail?: boolean;
 }
 
 const list = (v?: string) => v?.split(",").map((s) => s.trim()).filter(Boolean);
@@ -32,7 +37,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       redirectUri: `${publicApiUrl}/v1/oauth/figma/callback`,
       scopes: figmaScopes,
     };
-    figmaLogin = { clientId: env.FIGMA_CLIENT_ID, clientSecret: env.FIGMA_CLIENT_SECRET, scopes: figmaScopes };
+    // FIGMA_SIGNIN=false hides "Continue with Figma" (e.g. while the Figma app is still in Draft).
+    if (env.FIGMA_SIGNIN !== "false") {
+      figmaLogin = { clientId: env.FIGMA_CLIENT_ID, clientSecret: env.FIGMA_CLIENT_SECRET, scopes: figmaScopes };
+    }
   }
   return {
     encryptionKey: env.ENCRYPTION_KEY || undefined,
@@ -47,5 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
         : undefined,
     figmaLogin,
     signupAllowlist: list(env.SIGNUP_ALLOWLIST),
+    email: createEmailSender(env),
+    devEmail: env.LOUPE_DEV_EMAIL === "true",
   };
 }

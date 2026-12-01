@@ -11,7 +11,7 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
   return (
     <AuthForm
       mode="signup"
-      providers={{ google: !!cfg?.auth.google, figma: !!cfg?.auth.figma }}
+      providers={{ google: !!cfg?.auth.google, figma: !!cfg?.auth.figma, emailVerification: !!cfg?.auth.emailVerification }}
       next={params.next ?? "/home"}
       initialError={params.error ? "Sign-up didn't complete. Please try again." : cfg ? undefined : "Loupe is waking up — give it a few seconds, then try again."}
     />

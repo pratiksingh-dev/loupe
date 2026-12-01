@@ -4,6 +4,7 @@ import { createTestDb } from "@loupe/db/testing";
 import { AdapterRegistry, amplitudeAdapter, parseFigmaFileKey, type DesignAdapter } from "@loupe/connectors";
 import { buildApp } from "./app.js";
 import type { ApiConfig } from "./config.js";
+import type { EmailMessage } from "@loupe/services";
 
 const WEB = "https://web.test";
 
@@ -39,6 +40,7 @@ function config(overrides: Partial<ApiConfig> = {}): ApiConfig {
     webUrl: WEB,
     corsOrigins: [WEB],
     oauthApps: { figma: { clientId: "cid", clientSecret: "sec", redirectUri: "https://api.test/v1/oauth/figma/callback" } },
+    email: { kind: "console", send: async () => {} }, // verification off unless devEmail
     ...overrides,
   };
 }
@@ -186,5 +188,33 @@ describe("api with database", () => {
 
     expect((await app.inject({ method: "DELETE", url: "/v1/me", headers: as(cookie) })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: "/v1/me", headers: as(cookie) })).statusCode).toBe(401);
+  });
+
+  it("requires email verification when an email provider is configured", async () => {
+    const inbox: EmailMessage[] = [];
+    const t = await createTestDb();
+    const verifying = await buildApp({
+      db: t.db,
+      config: config({ devEmail: true, email: { kind: "console", send: async (m) => void inbox.push(m) } }),
+      registry: new AdapterRegistry().register(fakeFigma),
+    });
+    const post = (url: string, payload: object, cookie?: string) =>
+      verifying.inject({ method: "POST", url, headers: { origin: WEB, "content-type": "application/json", ...(cookie ? { cookie } : {}) }, payload });
+
+    expect((await verifying.inject({ method: "GET", url: "/v1/config" })).json().auth.emailVerification).toBe(true);
+    const signUp = await post("/api/auth/sign-up/email", { email: "ada@test.dev", password: "correct-horse-1", name: "Ada" });
+    expect(signUp.statusCode).toBe(200);
+    expect(String(signUp.headers["set-cookie"] ?? "")).not.toContain("session_token=");
+    expect((await post("/api/auth/sign-in/email", { email: "ada@test.dev", password: "correct-horse-1" })).statusCode).toBe(403);
+
+    await new Promise((r) => setTimeout(r, 50));
+    const otp = inbox.at(-1)!.text.match(/\b(\d{6})\b/)![1]!;
+    const verified = await post("/api/auth/email-otp/verify-email", { email: "ada@test.dev", otp });
+    expect(verified.statusCode).toBe(200);
+    const raw = verified.headers["set-cookie"];
+    const cookie = (Array.isArray(raw) ? raw : [raw]).filter(Boolean).map((c) => String(c).split(";")[0]).join("; ");
+    expect((await verifying.inject({ method: "GET", url: "/v1/me", headers: { cookie } })).statusCode).toBe(200);
+    await verifying.close();
+    await t.close();
   });
 });

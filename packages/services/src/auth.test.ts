@@ -13,6 +13,7 @@ import {
   computeMainPath,
   isAllowedEmail,
   listFlows,
+  otpEmail,
   saveOAuthIntegration,
   syncDesignSource,
   workspaceOverview,
@@ -142,5 +143,80 @@ describe("auth + workspaces against Postgres", () => {
     expect(await db.select().from(schema.orgs).where(eq(schema.orgs.id, ws.orgId))).toEqual([]);
     expect(await db.select().from(schema.flows)).toEqual([]);
     expect(await findWorkspace(db, bob.id)).toBeDefined(); // Bob untouched
+  });
+});
+
+describe("email verification with codes", () => {
+  let db: Db;
+  let close: () => Promise<void>;
+  let auth: Auth;
+  const inbox: { to: string; subject: string; text: string }[] = [];
+  const codeFor = (to: string) => {
+    const m = [...inbox].reverse().find((x) => x.to === to)?.text.match(/\b(\d{6})\b/);
+    if (!m) throw new Error(`no code emailed to ${to}`);
+    return m[1]!;
+  };
+  const vault = createVault("test-secret-at-least-16-chars");
+
+  beforeEach(async () => {
+    ({ db, close } = await createTestDb());
+    inbox.length = 0;
+    auth = createAuth({
+      db,
+      vault,
+      baseURL: BASE,
+      secret: "auth-secret-for-tests-0123456789abcdef",
+      email: { kind: "console", send: async (m) => void inbox.push(m) },
+    });
+  });
+  afterEach(async () => close());
+
+  it("emails a code on sign-up, blocks sign-in until verified, then signs in", async () => {
+    const res = await auth.api.signUpEmail({ body: { email: "ada@test.dev", password: "correct-horse-1", name: "Ada" }, asResponse: true });
+    expect(res.status).toBe(200);
+    expect(res.headers.getSetCookie().join()).not.toContain("session_token=");
+    await new Promise((r) => setTimeout(r, 50)); // sending isn't awaited by the endpoint
+    expect(inbox.at(-1)).toMatchObject({ to: "ada@test.dev", subject: "Your Loupe verification code" });
+
+    const blocked = await auth.api.signInEmail({ body: { email: "ada@test.dev", password: "correct-horse-1" }, asResponse: true });
+    expect(blocked.status).toBe(403);
+
+    const wrong = await auth.api.verifyEmailOTP({ body: { email: "ada@test.dev", otp: "000000" }, asResponse: true });
+    expect(wrong.status).toBe(400);
+
+    const ok = await auth.api.verifyEmailOTP({ body: { email: "ada@test.dev", otp: codeFor("ada@test.dev") }, asResponse: true });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.getSetCookie().join()).toContain("session_token="); // signed in right away
+    const [u] = await db.select().from(schema.users).where(eq(schema.users.email, "ada@test.dev"));
+    expect(u?.emailVerified).toBe(true);
+
+    const signIn = await auth.api.signInEmail({ body: { email: "ada@test.dev", password: "correct-horse-1" }, asResponse: true });
+    expect(signIn.status).toBe(200);
+  });
+
+  it("resets a forgotten password with an emailed code", async () => {
+    await auth.api.signUpEmail({ body: { email: "ada@test.dev", password: "correct-horse-1", name: "Ada" } });
+    await new Promise((r) => setTimeout(r, 50));
+    await auth.api.verifyEmailOTP({ body: { email: "ada@test.dev", otp: codeFor("ada@test.dev") } });
+
+    await auth.api.requestPasswordResetEmailOTP({ body: { email: "ada@test.dev" } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(inbox.at(-1)?.subject).toBe("Reset your Loupe password");
+    const reset = await auth.api.resetPasswordEmailOTP({
+      body: { email: "ada@test.dev", otp: codeFor("ada@test.dev"), password: "brand-new-pass-2" },
+      asResponse: true,
+    });
+    expect(reset.status).toBe(200);
+    expect((await auth.api.signInEmail({ body: { email: "ada@test.dev", password: "correct-horse-1" }, asResponse: true })).status).toBe(401);
+    expect((await auth.api.signInEmail({ body: { email: "ada@test.dev", password: "brand-new-pass-2" }, asResponse: true })).status).toBe(200);
+  });
+});
+
+describe("otp email template", () => {
+  it("includes the code and purpose", () => {
+    const m = otpEmail("a@b.c", "123456", "email-verification");
+    expect(m.text).toContain("123456");
+    expect(m.html).toContain("1 2 3 4 5 6");
+    expect(m.subject).toBe("Your Loupe verification code");
   });
 });

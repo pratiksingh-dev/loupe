@@ -30,6 +30,7 @@ export async function api<T>(path: string, init: RequestInit & { allowAnonymous?
   }
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   if (res.status === 401 && !allowAnonymous) redirect("/login");
+  if (res.status === 403 && body.error === "EMAIL_NOT_VERIFIED") redirect("/verify-email");
   if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status})`);
   return body as T;
 }
@@ -37,7 +38,7 @@ export async function api<T>(path: string, init: RequestInit & { allowAnonymous?
 /* ---------- response types ---------- */
 
 export interface ServerConfig {
-  auth: { enabled: boolean; email: boolean; google: boolean; figma: boolean };
+  auth: { enabled: boolean; email: boolean; emailVerification: boolean; google: boolean; figma: boolean };
   adapters: AdapterMeta[];
 }
 export interface AdapterMeta {

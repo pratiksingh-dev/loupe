@@ -11,8 +11,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <AuthForm
       mode="login"
-      providers={{ google: !!cfg?.auth.google, figma: !!cfg?.auth.figma }}
+      providers={{ google: !!cfg?.auth.google, figma: !!cfg?.auth.figma, emailVerification: !!cfg?.auth.emailVerification }}
       next={params.next ?? "/home"}
+      initialEmail={params.email}
       initialError={params.error ? decodeAuthError(params.error) : cfg ? undefined : "Loupe is waking up — give it a few seconds, then try again."}
     />
   );
