@@ -9,14 +9,13 @@
     "start": "node dist/index.js",
     "typecheck": "tsc -p ."
   },
-  "dependencies": {
-    "@loupe/connectors": "workspace:*",
-    "@loupe/core": "workspace:*",
-    "bullmq": "^6.7.10",
-    "ioredis": "^6.1.0"
-  },
   "devDependencies": {
     "tsup": "^9.0.0",
     "tsx": "^4.23.15"
+  },
+  "dependencies": {
+    "@loupe/jobs": "workspace:*",
+    "bullmq": "^6.7.10",
+    "ioredis": "^6.1.0"
   }
 }

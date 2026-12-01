@@ -1,11 +1,6 @@
-/** Applies pending migrations. Runs as Railway's pre-deploy step for the API. */
+/** CLI: applies pending migrations (`pnpm db:migrate`). */
 import { fileURLToPath } from "node:url";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { createDb } from "./index.js";
+import { runMigrations } from "./run-migrations.js";
 
-const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
-
-const { db, close } = createDb();
-await migrate(db, { migrationsFolder });
-await close();
+await runMigrations(fileURLToPath(new URL("../migrations", import.meta.url)));
 console.log("migrations applied");

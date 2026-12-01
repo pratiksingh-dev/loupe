@@ -1,0 +1,43 @@
+# Render Blueprint — free-tier backend for Loupe.
+# API runs background jobs in-process and migrates on boot (free plan has no
+# worker services or pre-deploy step). Postgres lives on Neon (DATABASE_URL).
+services:
+  - type: web
+    name: loupe-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npx --yes pnpm@12.25.1 install --frozen-lockfile && npx --yes pnpm@12.25.1 turbo run build --filter=@loupe/api
+    startCommand: node apps/api/dist/index.js
+    healthCheckPath: /health
+    # Deploy only after GitHub Actions CI passes on main.
+    autoDeployTrigger: checksPass
+    buildFilter:
+      paths:
+        - apps/api/**
+        - packages/**
+        - pnpm-lock.yaml
+        - render.yaml
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false # Neon connection string — entered once in the Render dashboard
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: loupe-redis
+          property: connectionString
+      - key: MIGRATE_ON_START
+        value: "true"
+      - key: RUN_WORKER_IN_PROCESS
+        value: "true"
+      - key: CORS_ORIGINS
+        sync: false # the Vercel URL(s) of the web app, comma-separated
+
+  - type: keyvalue
+    name: loupe-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction # required by BullMQ
+    ipAllowList: [] # internal access only

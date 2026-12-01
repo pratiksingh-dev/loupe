@@ -15,8 +15,11 @@
     "@loupe/connectors": "workspace:*",
     "@loupe/core": "workspace:*",
     "@loupe/db": "workspace:*",
+    "@loupe/jobs": "workspace:*",
+    "bullmq": "^6.7.10",
     "drizzle-orm": "^0.45.4",
-    "fastify": "^5.12.8"
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.0"
   },
   "devDependencies": {
     "tsup": "^9.0.0",

@@ -212,12 +212,21 @@ importers:
       '@loupe/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@loupe/jobs':
+        specifier: workspace:*
+        version: link:../../packages/jobs
+      bullmq:
+        specifier: ^6.7.10
+        version: 6.7.10(ioredis@6.1.0)
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(postgres@4.2.0)
       fastify:
         specifier: ^5.12.8
         version: 5.12.8
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0
     devDependencies:
       tsup:
         specifier: ^9.0.0
@@ -259,12 +268,9 @@ importers:
 
   apps/worker:
     dependencies:
-      '@loupe/connectors':
+      '@loupe/jobs':
         specifier: workspace:*
-        version: link:../../packages/connectors
-      '@loupe/core':
-        specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/jobs
       bullmq:
         specifier: ^6.7.10
         version: 6.7.10(ioredis@6.1.0)
@@ -306,6 +312,15 @@ importers:
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11
+
+  packages/jobs:
+    dependencies:
+      bullmq:
+        specifier: ^6.7.10
+        version: 6.7.10(ioredis@6.1.0)
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0
 
 packages:
 

@@ -4,17 +4,19 @@ Live product numbers on your design flows.
 
 ## Architecture
 
-Modular monolith in a pnpm + Turborepo monorepo. Two backend processes (API + worker) built from the same code.
+Modular monolith in a pnpm + Turborepo monorepo. Background jobs live in `packages/jobs` and run either
+inside the API process (free tier, `RUN_WORKER_IN_PROCESS=true`) or in the dedicated `apps/worker` process.
 
 ```
 apps/
   web/          Next.js app                      → Vercel
-  api/          Fastify HTTP API                 → Railway (runs DB migrations pre-deploy)
-  worker/       BullMQ background jobs           → Railway
+  api/          Fastify HTTP API (+ in-process jobs) → Render free web service
+  worker/       Dedicated job process            → (later, when on a paid host)
 packages/
   core/         Canonical domain model (zod) — features build ONLY on these types
-  db/           Drizzle schema, client, migrations (Postgres)
+  db/           Drizzle schema, client, migrations (Postgres on Neon)
   connectors/   Adapter contracts + registry + adapters (figma, amplitude, …)
+  jobs/         BullMQ queues + workers (Redis = Render Key Value)
 ```
 
 Adding an integration = write one adapter in `packages/connectors/src/adapters/` and register it in `createRegistry()`.
@@ -46,20 +48,19 @@ Useful commands:
 feature branch ──PR──▶ GitHub Actions CI ──▶ Vercel preview URL for the PR
                        (migrations, typecheck,
                         tests, build)
-main ──push──▶ CI ──pass──▶ Railway deploys api + worker (waits for CI, migrates, health-checks)
+main ──push──▶ CI ──pass──▶ Render deploys the API (migrates on boot, health-checks /health)
                        └──▶ Vercel deploys web to production
 ```
 
 - **CI** – `.github/workflows/ci.yml`. Runs against a real Postgres (pgvector) and fails if the schema changed without a migration.
-- **API / worker** – `apps/api/railway.json`, `apps/worker/railway.json`. Only rebuild when their files or shared packages change. API runs `pnpm db:migrate` before each deploy and must pass `/health` before traffic switches.
+- **API** – `render.yaml` (Render Blueprint). Deploys only after CI passes (`autoDeployTrigger: checksPass`) and only when API/shared files change. Free plan sleeps after ~15 min idle (first request then takes ~30–60s).
 - **Web** – `apps/web/vercel.json`. Skips builds when nothing affecting the web app changed.
 
 ### Environment variables
 
 | Service | Variable | Value |
 |---|---|---|
-| api | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (Railway reference) |
-| api | `CORS_ORIGINS` | your Vercel URL(s), comma-separated |
-| worker | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
-| worker | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
-| web | `NEXT_PUBLIC_API_URL` | the API's public Railway URL |
+| api (Render) | `DATABASE_URL` | Neon connection string (set in Render dashboard) |
+| api (Render) | `CORS_ORIGINS` | the Vercel URL(s), comma-separated |
+| api (Render) | `REDIS_URL`, `MIGRATE_ON_START`, `RUN_WORKER_IN_PROCESS` | set by `render.yaml` |
+| web (Vercel) | `NEXT_PUBLIC_API_URL` | the API's Render URL |
