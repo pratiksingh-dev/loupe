@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { parseFlows, parseFrames, type FigmaFile } from "./figma.js";
+
+const file: FigmaFile = {
+  name: "Checkout",
+  document: {
+    id: "0:0",
+    name: "Document",
+    type: "DOCUMENT",
+    children: [
+      {
+        id: "0:1",
+        name: "Flows",
+        type: "CANVAS",
+        flowStartingPoints: [{ nodeId: "1:1", name: "Checkout flow" }],
+        children: [
+          {
+            id: "1:1",
+            name: "Cart",
+            type: "FRAME",
+            children: [
+              {
+                id: "1:10",
+                name: "CTA",
+                type: "INSTANCE",
+                interactions: [
+                  { trigger: { type: "ON_CLICK" }, actions: [{ type: "NODE", destinationId: "1:2" }] },
+                ],
+              },
+            ],
+          },
+          { id: "1:2", name: "Address", type: "FRAME", transitionNodeID: "1:3" },
+          {
+            id: "1:3",
+            name: "Payment",
+            type: "FRAME",
+            interactions: [{ actions: [{ type: "NODE", destinationId: "1:2" }, null] }],
+          },
+          { id: "1:9", name: "Unlinked", type: "FRAME" },
+        ],
+      },
+    ],
+  },
+};
+
+describe("figma parser", () => {
+  it("extracts top-level frames", () => {
+    expect(parseFrames(file).map((f) => f.name)).toEqual(["Cart", "Address", "Payment", "Unlinked"]);
+  });
+
+  it("builds a flow graph from starting points", () => {
+    const [flow] = parseFlows(file);
+    expect(flow?.name).toBe("Checkout flow");
+    expect(flow?.frameExternalIds).toEqual(["1:1", "1:2", "1:3"]);
+    expect(flow?.edges).toEqual([
+      { from: "1:1", to: "1:2", trigger: "ON_CLICK" },
+      { from: "1:2", to: "1:3", trigger: undefined },
+      { from: "1:3", to: "1:2", trigger: undefined },
+    ]);
+  });
+});

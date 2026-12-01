@@ -1,0 +1,22 @@
+{
+  "name": "loupe",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @loupe/db generate",
+    "db:migrate": "pnpm --filter @loupe/db migrate"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "turbo": "^2.11.13",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
