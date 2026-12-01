@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseFlows, parseFrames, type FigmaFile } from "./figma.js";
+import { IntegrationError } from "../types.js";
+import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, type FigmaFile } from "./figma.js";
 
 const file: FigmaFile = {
   name: "Checkout",
@@ -57,5 +58,58 @@ describe("figma parser", () => {
       { from: "1:2", to: "1:3", trigger: undefined },
       { from: "1:3", to: "1:2", trigger: undefined },
     ]);
+  });
+});
+
+describe("parseFigmaFileKey", () => {
+  it.each([
+    ["https://www.figma.com/design/AbC123xyz456/Checkout?node-id=1-2", "AbC123xyz456"],
+    ["https://www.figma.com/file/AbC123xyz456/Checkout", "AbC123xyz456"],
+    ["https://figma.com/proto/AbC123xyz456/Checkout?starting-point=1", "AbC123xyz456"],
+    ["https://www.figma.com/design/AbC123xyz456/branch/BrAnCh987654/Checkout", "BrAnCh987654"],
+    ["  AbC123xyz456  ", "AbC123xyz456"],
+  ])("parses %s", (input, key) => {
+    expect(parseFigmaFileKey(input)).toBe(key);
+  });
+
+  it.each([
+    "https://www.figma.com/board/AbC123xyz456/Jam",
+    "https://evil.com/design/AbC123xyz456/x",
+    "https://notfigma.com/design/AbC123xyz456/x",
+    "not a url",
+    "",
+  ])("rejects %s", (input) => {
+    expect(parseFigmaFileKey(input)).toBeNull();
+  });
+});
+
+describe("figmaOAuth.authorizeUrl", () => {
+  it("builds the consent URL", () => {
+    const url = new URL(
+      figmaOAuth.authorizeUrl({ clientId: "cid", clientSecret: "x", redirectUri: "https://api/cb" }, "st"),
+    );
+    expect(url.origin + url.pathname).toBe("https://www.figma.com/oauth");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: "cid",
+      redirect_uri: "https://api/cb",
+      state: "st",
+      response_type: "code",
+    });
+  });
+});
+
+describe("FigmaApiError", () => {
+  it.each([
+    [401, "", "auth"],
+    [403, '{"status":403,"err":"Invalid token"}', "auth"],
+    [403, '{"status":403,"err":"Forbidden"}', "access"],
+    [404, "Not found", "access"],
+    [429, "", "rate_limit"],
+    [500, "", "unavailable"],
+  ])("classifies %i %s as %s", (status, body, kind) => {
+    const e = new FigmaApiError(status, body);
+    expect(e).toBeInstanceOf(IntegrationError);
+    expect(e.kind).toBe(kind);
+    expect(e.userMessage).not.toContain("HTTP");
   });
 });

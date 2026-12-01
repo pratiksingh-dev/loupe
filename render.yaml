@@ -34,6 +34,16 @@ services:
         value: "true"
       - key: CORS_ORIGINS
         sync: false # the Vercel URL(s) of the web app, comma-separated
+      - key: WEB_URL
+        value: https://loupe-khaki.vercel.app # where OAuth sends the browser back to
+      - key: ENCRYPTION_KEY
+        generateValue: true # encrypts stored integration tokens; Render generates it once
+      - key: LOUPE_ACCESS_PASSWORD
+        sync: false # shared private-beta password; must match the one on Vercel
+      - key: FIGMA_CLIENT_ID
+        sync: false # from the Figma OAuth app
+      - key: FIGMA_CLIENT_SECRET
+        sync: false
 
   - type: keyvalue
     name: loupe-redis

@@ -9,6 +9,21 @@ export type AdapterKind = "design" | "analytics" | "experiments" | "replay";
 
 export type Credentials = Record<string, string>;
 
+/**
+ * Errors from an external tool. `userMessage` is safe and helpful to show in the UI;
+ * `kind` lets the core react (e.g. prompt a reconnect) without knowing the vendor.
+ */
+export class IntegrationError extends Error {
+  constructor(
+    public adapterId: string,
+    public kind: "auth" | "access" | "rate_limit" | "unavailable",
+    public userMessage: string,
+    detail: string,
+  ) {
+    super(`${adapterId} ${kind}: ${detail}`);
+  }
+}
+
 export interface HealthResult {
   ok: boolean;
   message?: string;
@@ -41,9 +56,40 @@ export interface DesignFlowDTO {
   frameExternalIds: string[];
   edges: { from: string; to: string; trigger?: string }[];
 }
+/** Everything Loupe needs from one design file, fetched in a single call. */
+export interface DesignSnapshotDTO {
+  name: string;
+  version: string; // vendor file version — changes whenever the file is edited
+  lastModified?: string;
+  frames: DesignFrameDTO[];
+  flows: DesignFlowDTO[];
+}
 export interface DesignAdapter extends BaseAdapter {
-  getFrames(creds: Credentials, fileKey: string): Promise<DesignFrameDTO[]>;
-  getFlows(creds: Credentials, fileKey: string): Promise<DesignFlowDTO[]>;
+  /** Accepts a file URL or a raw key; returns the key, or null if it isn't one. */
+  parseFileKey(input: string): string | null;
+  getSnapshot(creds: Credentials, fileKey: string): Promise<DesignSnapshotDTO>;
+  /** externalId -> image URL (may expire; re-fetch on sync). */
+  getThumbnails(creds: Credentials, fileKey: string, externalIds: string[]): Promise<Record<string, string>>;
+  oauth?: OAuthProvider;
+}
+
+/* ---------- OAuth (any adapter with auth: "oauth") ---------- */
+export interface OAuthAppConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+}
+export interface OAuthTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: string; // ISO
+  accountId?: string;
+  accountName?: string;
+}
+export interface OAuthProvider {
+  authorizeUrl(app: OAuthAppConfig, state: string): string;
+  exchangeCode(app: OAuthAppConfig, code: string): Promise<OAuthTokens>;
+  refresh(app: OAuthAppConfig, refreshToken: string): Promise<OAuthTokens>;
 }
 
 /* ---------- Analytics ---------- */

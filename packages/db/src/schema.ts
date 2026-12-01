@@ -9,6 +9,8 @@ import {
 const id = () => uuid("id").primaryKey().defaultRandom();
 const orgId = () => uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" });
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const updatedAt = () =>
+  timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date());
 
 export const orgs = pgTable("orgs", {
   id: id(),
@@ -29,9 +31,15 @@ export const integrations = pgTable("integrations", {
   orgId: orgId(),
   adapterId: text("adapter_id").notNull(), // "figma", "amplitude"
   credentialsEnc: text("credentials_enc").notNull(),
+  /** The vendor account this connection belongs to (e.g. Figma user id). */
+  externalAccountId: text("external_account_id").notNull(),
+  displayName: text("display_name"),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
-});
+  updatedAt: updatedAt(),
+}, (t) => [uniqueIndex("integrations_org_adapter_account").on(t.orgId, t.adapterId, t.externalAccountId)]);
+
+export const syncStatus = pgEnum("sync_status", ["pending", "syncing", "ok", "error"]);
 
 export const designSources = pgTable("design_sources", {
   id: id(),
@@ -40,8 +48,13 @@ export const designSources = pgTable("design_sources", {
   integrationId: uuid("integration_id").notNull().references(() => integrations.id),
   externalKey: text("external_key").notNull(), // Figma file key
   name: text("name").notNull(),
+  /** Vendor file version at last successful sync. */
+  version: text("version"),
+  syncStatus: syncStatus("sync_status").notNull().default("pending"),
+  syncError: text("sync_error"),
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
-});
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("design_sources_project_key").on(t.projectId, t.externalKey)]);
 
 export const designNodes = pgTable("design_nodes", {
   id: id(),
@@ -49,16 +62,19 @@ export const designNodes = pgTable("design_nodes", {
   sourceId: uuid("source_id").notNull().references(() => designSources.id, { onDelete: "cascade" }),
   externalId: text("external_id").notNull(),
   name: text("name").notNull(),
+  pageName: text("page_name"),
+  /** File version this node was last seen in. History/versioning comes later. */
   version: text("version").notNull(),
   thumbnailUrl: text("thumbnail_url"),
-}, (t) => [uniqueIndex("design_nodes_source_ext_ver").on(t.sourceId, t.externalId, t.version)]);
+  updatedAt: updatedAt(),
+}, (t) => [uniqueIndex("design_nodes_source_ext").on(t.sourceId, t.externalId)]);
 
 export const flows = pgTable("flows", {
   id: id(),
   orgId: orgId(),
   sourceId: uuid("source_id").notNull().references(() => designSources.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  startNodeId: uuid("start_node_id").notNull().references(() => designNodes.id),
+  startNodeId: uuid("start_node_id").notNull().references(() => designNodes.id, { onDelete: "cascade" }),
   /** { nodeIds: string[], edges: {from,to,trigger}[] } */
   graph: jsonb("graph").notNull(),
 });

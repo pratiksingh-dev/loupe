@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch src/dev.ts",
     "build": "tsup",
     "start": "node dist/index.js",
     "typecheck": "tsc -p .",
@@ -16,12 +16,15 @@
     "@loupe/core": "workspace:*",
     "@loupe/db": "workspace:*",
     "@loupe/jobs": "workspace:*",
+    "@loupe/services": "workspace:*",
     "bullmq": "^6.7.10",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
-    "ioredis": "^6.1.0"
+    "ioredis": "^6.1.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15"
   }

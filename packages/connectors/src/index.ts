@@ -4,7 +4,14 @@ import { amplitudeAdapter } from "./adapters/amplitude.js";
 
 export * from "./types.js";
 export { AdapterRegistry } from "./registry.js";
-export { figmaAdapter, parseFlows, parseFrames } from "./adapters/figma.js";
+export {
+  figmaAdapter,
+  figmaOAuth,
+  FigmaApiError,
+  parseFigmaFileKey,
+  parseFlows,
+  parseFrames,
+} from "./adapters/figma.js";
 export type { FigmaFile, FigmaNode } from "./adapters/figma.js";
 export { amplitudeAdapter } from "./adapters/amplitude.js";
 

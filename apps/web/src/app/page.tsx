@@ -1,22 +1,16 @@
+import Link from "next/link";
+import { api, API_URL, type AdapterMeta } from "@/lib/api";
+
 // Always render on request so the status reflects the live API.
 export const dynamic = "force-dynamic";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-
-interface AdapterMeta {
-  id: string;
-  name: string;
-  kind: string;
-  capabilities: string[];
-}
-
 async function getStatus() {
   try {
-    const [health, adapters] = await Promise.all([
-      fetch(`${API_URL}/health`, { cache: "no-store" }).then((r) => r.json()),
-      fetch(`${API_URL}/v1/adapters`, { cache: "no-store" }).then((r) => r.json()),
+    const [health, { adapters }] = await Promise.all([
+      api<{ status: string; db: string; version: string }>("/health"),
+      api<{ adapters: AdapterMeta[] }>("/v1/adapters"),
     ]);
-    return { ok: true as const, health, adapters: adapters.adapters as AdapterMeta[] };
+    return { ok: true as const, health, adapters };
   } catch {
     return { ok: false as const };
   }
@@ -30,7 +24,18 @@ export default async function Home() {
       <h1 className="text-3xl font-semibold tracking-tight">Loupe</h1>
       <p className="mt-2 text-neutral-500">Live product numbers on your design flows.</p>
 
-      <section className="mt-10 rounded-xl border border-neutral-200 p-5 dark:border-neutral-800">
+      <Link
+        href="/figma"
+        className="mt-8 flex items-center justify-between rounded-xl border border-neutral-200 p-5 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
+      >
+        <div>
+          <div className="font-medium">Design flows</div>
+          <div className="mt-1 text-sm text-neutral-500">Connect Figma and import your prototype flows.</div>
+        </div>
+        <span aria-hidden>→</span>
+      </Link>
+
+      <section className="mt-6 rounded-xl border border-neutral-200 p-5 dark:border-neutral-800">
         <h2 className="text-sm font-medium uppercase tracking-wide text-neutral-500">System status</h2>
         {status.ok ? (
           <dl className="mt-3 grid grid-cols-3 gap-4 text-sm">
@@ -48,7 +53,7 @@ export default async function Home() {
             </div>
           </dl>
         ) : (
-          <p className="mt-3 text-sm text-red-600">API unreachable at {API_URL}</p>
+          <p className="mt-3 text-sm text-red-600">API unreachable at {API_URL}. If it was idle, it may be waking up — refresh in ~30s.</p>
         )}
       </section>
 
@@ -61,6 +66,7 @@ export default async function Home() {
                 <div className="font-medium">{a.name}</div>
                 <div className="mt-1 text-xs text-neutral-500">
                   {a.kind} · {a.capabilities.join(", ")}
+                  {!a.configured && " · not configured"}
                 </div>
               </li>
             ))}
