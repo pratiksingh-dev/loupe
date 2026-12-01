@@ -78,6 +78,8 @@ export interface OAuthAppConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  /** Override the adapter's default scopes (must be enabled on the vendor app). */
+  scopes?: string[];
 }
 export interface OAuthTokens {
   accessToken: string;

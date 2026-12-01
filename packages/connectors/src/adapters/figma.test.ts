@@ -94,7 +94,15 @@ describe("figmaOAuth.authorizeUrl", () => {
       redirect_uri: "https://api/cb",
       state: "st",
       response_type: "code",
+      scope: "current_user:read,file_content:read",
     });
+  });
+
+  it("uses configured scopes when given", () => {
+    const url = new URL(
+      figmaOAuth.authorizeUrl({ clientId: "c", clientSecret: "s", redirectUri: "https://cb", scopes: ["file_content:read"] }, "st"),
+    );
+    expect(url.searchParams.get("scope")).toBe("file_content:read");
   });
 });
 

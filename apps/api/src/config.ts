@@ -22,6 +22,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       clientId: env.FIGMA_CLIENT_ID,
       clientSecret: env.FIGMA_CLIENT_SECRET,
       redirectUri: `${publicApiUrl}/v1/oauth/figma/callback`,
+      scopes: env.FIGMA_SCOPES?.split(",").map((s) => s.trim()).filter(Boolean),
     };
   }
   return {

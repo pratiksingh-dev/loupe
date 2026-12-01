@@ -156,7 +156,8 @@ export class FigmaApiError extends IntegrationError {
 
 /* ---------------- OAuth ---------------- */
 
-const FIGMA_SCOPES = ["current_user:read", "file_content:read", "file_metadata:read"];
+/** Minimum Loupe needs: who connected (/me) and file contents + images (/files, /images). */
+export const FIGMA_DEFAULT_SCOPES = ["current_user:read", "file_content:read"];
 
 function basicAuth(app: OAuthAppConfig) {
   return `Basic ${Buffer.from(`${app.clientId}:${app.clientSecret}`).toString("base64")}`;
@@ -171,7 +172,7 @@ export const figmaOAuth: OAuthProvider = {
     const q = new URLSearchParams({
       client_id: app.clientId,
       redirect_uri: app.redirectUri,
-      scope: FIGMA_SCOPES.join(","),
+      scope: (app.scopes?.length ? app.scopes : FIGMA_DEFAULT_SCOPES).join(","),
       state,
       response_type: "code",
     });
