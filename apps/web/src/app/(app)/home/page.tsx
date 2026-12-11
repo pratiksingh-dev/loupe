@@ -14,7 +14,8 @@ export default async function HomePage() {
   const me = await getMe();
   const [{ flows }, { metrics }] = await Promise.all([
     api<{ flows: FlowSummary[] }>("/v1/flows"),
-    api<{ metrics: Record<string, FlowMetricsSummary> }>("/v1/flows/metrics"),
+    // Numbers are extra: if they can't load, still show the flows.
+    api<{ metrics: Record<string, FlowMetricsSummary> }>("/v1/flows/metrics").catch(() => ({ metrics: {} as Record<string, FlowMetricsSummary> })),
   ]);
   const hasNumbers = Object.keys(metrics).length > 0;
   const editor = can(me.workspace.role, "editor");

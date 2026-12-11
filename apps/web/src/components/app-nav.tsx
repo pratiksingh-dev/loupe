@@ -46,7 +46,7 @@ export function AppNav({ me }: { me: Me }) {
             >
               <Icon className="size-[18px]" />
               {label}
-              {href === "/activity" && me.unread > 0 && (
+              {href === "/activity" && (me.unread ?? 0) > 0 && (
                 <span className="ml-auto rounded-full bg-accent px-1.5 text-[10px] font-semibold leading-4 text-accent-fg">{me.unread}</span>
               )}
             </Link>
@@ -176,7 +176,7 @@ function WorkspaceMenu({ me }: { me: Me }) {
       {me.workspace.name}
     </span>
   );
-  if (me.workspaces.length < 2) return <div className="mt-6 px-2.5">{label}</div>;
+  if ((me.workspaces ?? []).length < 2) return <div className="mt-6 px-2.5">{label}</div>;
   return (
     <div ref={ref} className="relative mt-5">
       <button
@@ -190,7 +190,7 @@ function WorkspaceMenu({ me }: { me: Me }) {
       </button>
       {open && (
         <div role="menu" className="absolute left-0 top-full z-30 mt-1 w-full rounded-xl border border-border bg-surface p-1 shadow-[var(--shadow-pop)] animate-in">
-          {me.workspaces.map((w) => (
+          {(me.workspaces ?? []).map((w) => (
             <form key={w.id} action={switchWorkspaceAction}>
               <input type="hidden" name="id" value={w.id} />
               <button role="menuitem" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2">
