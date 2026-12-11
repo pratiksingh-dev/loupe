@@ -22,6 +22,13 @@
       "when": 1796165067545,
       "tag": "0002_spooky_warpath",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796992584792,
+      "tag": "0003_analytics_collab",
+      "breakpoints": true
     }
   ]
 }

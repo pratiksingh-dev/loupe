@@ -5,7 +5,7 @@ import { NextResponse, type NextRequest } from "next/server";
  * (The cookie is fully verified by the API on every request; this only avoids
  * rendering app pages for obviously signed-out visitors.)
  */
-const APP_PREFIXES = ["/home", "/flows", "/files", "/integrations", "/settings"];
+const APP_PREFIXES = ["/home", "/flows", "/files", "/integrations", "/settings", "/research", "/activity", "/invite"];
 const SESSION_COOKIES = ["better-auth.session_token", "__Secure-better-auth.session_token"];
 
 export function proxy(req: NextRequest) {
@@ -23,5 +23,14 @@ export function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/home/:path*", "/flows/:path*", "/files/:path*", "/integrations/:path*", "/settings/:path*"],
+  matcher: [
+    "/home/:path*",
+    "/flows/:path*",
+    "/files/:path*",
+    "/integrations/:path*",
+    "/settings/:path*",
+    "/research/:path*",
+    "/activity/:path*",
+    "/invite/:path*",
+  ],
 };

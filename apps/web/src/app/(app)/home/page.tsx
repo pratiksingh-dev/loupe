@@ -1,16 +1,23 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, BarChart3, Check, FileDown, Plug } from "lucide-react";
-import { api, getMe, type FlowSummary } from "@/lib/api";
+import { ArrowRight, BarChart3, Check, FileDown, Plug, Sparkles } from "lucide-react";
+import { api, can, getMe, type FlowMetricsSummary, type FlowSummary } from "@/lib/api";
 import { Badge, ButtonLink, Card } from "@/components/ui";
 import { FlowCard } from "@/components/flow-card";
+import { SubmitButton } from "@/components/client";
+import { addDemoAction } from "../product-actions";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Home" };
 
 export default async function HomePage() {
   const me = await getMe();
-  const { flows } = await api<{ flows: FlowSummary[] }>("/v1/flows");
+  const [{ flows }, { metrics }] = await Promise.all([
+    api<{ flows: FlowSummary[] }>("/v1/flows"),
+    api<{ metrics: Record<string, FlowMetricsSummary> }>("/v1/flows/metrics"),
+  ]);
+  const hasNumbers = Object.keys(metrics).length > 0;
+  const editor = can(me.workspace.role, "editor");
   const first = me.user.name.split(" ")[0];
   const o = me.overview;
 
@@ -32,17 +39,17 @@ export default async function HomePage() {
       cta: "Import",
     },
     {
-      done: false,
-      soon: true,
+      done: hasNumbers,
+      soon: false,
       icon: BarChart3,
-      title: "Connect analytics",
-      body: "Amplitude, Mixpanel and more — see drop-off on every screen.",
-      href: "/integrations",
-      cta: "Preview",
+      title: "Add funnel numbers",
+      body: "Upload a CSV or connect Tableau — see where people leave on every screen.",
+      href: flows[0] ? `/flows/${flows[0].id}/import` : "/integrations#tableau",
+      cta: "Add numbers",
     },
   ];
   const doneCount = steps.filter((s) => s.done).length;
-  const setupDone = o.figmaConnected && o.files > 0;
+  const setupDone = (o.figmaConnected && o.files > 0) || (o.files > 0 && hasNumbers);
 
   return (
     <>
@@ -66,7 +73,7 @@ export default async function HomePage() {
           </div>
           <ol className="mt-5 grid gap-3 md:grid-cols-3">
             {steps.map((s, i) => {
-              const nextUp = !s.done && !s.soon && steps.slice(0, i).every((p) => p.done || p.soon);
+              const nextUp = !s.done && steps.slice(0, i).every((p) => p.done);
               return (
                 <li
                   key={s.title}
@@ -84,7 +91,7 @@ export default async function HomePage() {
                     >
                       {s.done ? <Check className="size-5" /> : <s.icon className="size-[18px]" />}
                     </span>
-                    {s.soon && <Badge>Coming soon</Badge>}
+                    {s.done && <Badge tone="success">Done</Badge>}
                   </div>
                   <h3 className={cn("mt-3 font-medium", s.done && "text-muted line-through decoration-1")}>{s.title}</h3>
                   <p className="mt-1 flex-1 text-sm text-muted">{s.body}</p>
@@ -97,6 +104,17 @@ export default async function HomePage() {
               );
             })}
           </ol>
+          {editor && flows.length === 0 && (
+            <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-border pt-5">
+              <Sparkles className="size-4 text-accent" />
+              <span className="text-sm text-muted">Want to look around first?</span>
+              <form action={addDemoAction}>
+                <SubmitButton variant="secondary" size="sm" pendingText="Adding…">
+                  Add a sample app with 60 days of numbers
+                </SubmitButton>
+              </form>
+            </div>
+          )}
         </Card>
       )}
 
@@ -110,13 +128,13 @@ export default async function HomePage() {
           </div>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {flows.slice(0, 6).map((f) => (
-              <FlowCard key={f.id} flow={f} />
+              <FlowCard key={f.id} flow={f} metrics={metrics[f.id]} />
             ))}
           </div>
         </section>
       )}
 
-      {setupDone && (
+      {setupDone && !hasNumbers && flows.length > 0 && (
         <Card className="mt-10 flex flex-col items-start gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-4">
             <span className="flex size-11 items-center justify-center rounded-2xl bg-accent-soft text-accent">
@@ -124,11 +142,11 @@ export default async function HomePage() {
             </span>
             <div>
               <h2 className="font-semibold">Next: put real numbers on these flows</h2>
-              <p className="text-sm text-muted">Analytics integrations are coming soon — conversion and drop-off on every screen.</p>
+              <p className="text-sm text-muted">Upload a CSV or pick a Tableau view — conversion and drop-off on every screen.</p>
             </div>
           </div>
-          <ButtonLink href="/integrations" variant="secondary">
-            See integrations
+          <ButtonLink href={`/flows/${flows[0]!.id}/import`} variant="secondary">
+            Add numbers
           </ButtonLink>
         </Card>
       )}

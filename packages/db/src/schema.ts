@@ -3,7 +3,7 @@
  * Mirrors the canonical model in @loupe/core.
  */
 import {
-  boolean, doublePrecision, index, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid,
+  boolean, date, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
@@ -77,7 +77,7 @@ export const flows = pgTable("flows", {
   startNodeId: uuid("start_node_id").notNull().references(() => designNodes.id, { onDelete: "cascade" }),
   /** { nodeIds: string[], edges: {from,to,trigger}[] } */
   graph: jsonb("graph").notNull(),
-});
+}, (t) => [index("flows_source").on(t.sourceId)]);
 
 /** The stable pivot between design and production. */
 export const productSurfaces = pgTable("product_surfaces", {
@@ -106,8 +106,12 @@ export const mappings = pgTable("mappings", {
   confidence: doublePrecision("confidence").notNull(),
   source: mappingSource("source").notNull(),
   confirmedBy: text("confirmed_by"),
+  /** Platform this screen is shown on ("all", "android", "ios", "web"). */
+  platform: text("platform").notNull().default("all"),
+  /** Set for extra states of a step (an error state, a sheet); null for the main screen. */
+  label: text("label"),
   createdAt: createdAt(),
-}, (t) => [index("mappings_surface").on(t.surfaceId)]);
+}, (t) => [index("mappings_surface").on(t.surfaceId), uniqueIndex("mappings_node_surface").on(t.designNodeId, t.surfaceId)]);
 
 export const metricSnapshots = pgTable("metric_snapshots", {
   id: id(),
@@ -172,7 +176,8 @@ export const verifications = pgTable("verifications", {
 
 /* ---------------- Workspaces ---------------- */
 
-export const memberRole = pgEnum("member_role", ["owner", "member"]);
+/** "member" is the legacy name for editor. */
+export const memberRole = pgEnum("member_role", ["owner", "member", "admin", "editor", "viewer"]);
 
 /** Which users belong to which workspace (org). One personal workspace per user for now. */
 export const memberships = pgTable("memberships", {
@@ -180,5 +185,140 @@ export const memberships = pgTable("memberships", {
   userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   orgId: orgId(),
   role: memberRole("role").notNull().default("owner"),
+  /** The workspace a user is in is the one they used last. */
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("memberships_user_org").on(t.userId, t.orgId), index("memberships_org").on(t.orgId)]);
+
+/** Invite links an admin copies and sends. */
+export const invites = pgTable("invites", {
+  id: id(),
+  orgId: orgId(),
+  token: text("token").notNull().unique(),
+  role: memberRole("role").notNull(),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  acceptedBy: text("accepted_by").references(() => users.id, { onDelete: "set null" }),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index("invites_org").on(t.orgId)]);
+
+/* ---------------- Funnel numbers ---------------- */
+
+/**
+ * Users who reached a surface, per day, platform and segment ("" = everyone).
+ * Filled from CSV files and Tableau views.
+ */
+export const surfaceMetrics = pgTable("surface_metrics", {
+  orgId: orgId(),
+  surfaceId: uuid("surface_id").notNull().references(() => productSurfaces.id, { onDelete: "cascade" }),
+  platform: text("platform").notNull(),
+  segment: text("segment").notNull().default(""),
+  day: date("day", { mode: "string" }).notNull(),
+  users: integer("users").notNull(),
+}, (t) => [primaryKey({ columns: [t.surfaceId, t.platform, t.day, t.segment] }), index("surface_metrics_org").on(t.orgId)]);
+
+export const importSource = pgEnum("import_source", ["csv", "tableau"]);
+export const importStatus = pgEnum("import_status", ["pending", "done", "error"]);
+
+/** A file or Tableau view of funnel numbers for a flow; kept so "Sync from Tableau" can repeat it. */
+export const metricImports = pgTable("metric_imports", {
+  id: id(),
+  orgId: orgId(),
+  flowId: uuid("flow_id").notNull().references(() => flows.id, { onDelete: "cascade" }),
+  source: importSource("source").notNull(),
+  /** Tableau view id, or the uploaded file name. */
+  sourceRef: text("source_ref"),
+  sourceName: text("source_name"),
+  /** The raw CSV while it waits for column mapping; cleared once applied. */
+  pendingCsv: text("pending_csv"),
+  /** Column mapping, date format and label → design node choices. */
+  settings: jsonb("settings"),
+  status: importStatus("status").notNull().default("pending"),
+  summary: jsonb("summary"),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+  appliedAt: timestamp("applied_at", { withTimezone: true }),
+}, (t) => [index("metric_imports_flow").on(t.flowId, t.createdAt)]);
+
+/** A version of a flow one kind of user goes through (persona, new vs repeat, KYC route). */
+export const flowPaths = pgTable("flow_paths", {
+  id: id(),
+  orgId: orgId(),
+  flowId: uuid("flow_id").notNull().references(() => flows.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description"),
+  /** Value of the data's segment column; null = everyone. */
+  segment: text("segment"),
+  /** Ordered design node ids. */
+  nodeIds: jsonb("node_ids").$type<string[]>().notNull(),
+  position: integer("position").notNull().default(0),
+  createdAt: createdAt(),
+}, (t) => [index("flow_paths_flow").on(t.flowId, t.position)]);
+
+/* ---------------- Research, ideas, discussion ---------------- */
+
+export const noteStatus = pgEnum("note_status", ["unlinked", "suggested", "confirmed"]);
+
+export const researchNotes = pgTable("research_notes", {
+  id: id(),
+  orgId: orgId(),
+  surfaceId: uuid("surface_id").references(() => productSurfaces.id, { onDelete: "set null" }),
+  text: text("text").notNull(),
+  sourceLabel: text("source_label"),
+  status: noteStatus("status").notNull().default("unlinked"),
+  /** Words that led to the suggestion. */
+  matched: jsonb("matched").$type<string[]>(),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+}, (t) => [index("research_notes_org").on(t.orgId, t.createdAt), index("research_notes_surface").on(t.surfaceId)]);
+
+export const ideaStatus = pgEnum("idea_status", ["idea", "designing", "shipped"]);
+
+/** A change to a step: idea → designing → shipped, measured before/after once shipped. */
+export const ideas = pgTable("ideas", {
+  id: id(),
+  orgId: orgId(),
+  surfaceId: uuid("surface_id").notNull().references(() => productSurfaces.id, { onDelete: "cascade" }),
+  flowId: uuid("flow_id").references(() => flows.id, { onDelete: "set null" }),
+  statement: text("statement").notNull(),
+  expected: text("expected"),
+  figmaUrl: text("figma_url"),
+  status: ideaStatus("status").notNull().default("idea"),
+  shippedAt: date("shipped_at", { mode: "string" }),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+}, (t) => [index("ideas_surface").on(t.surfaceId), index("ideas_flow").on(t.flowId)]);
+
+export const commentTarget = pgEnum("comment_target", ["flow", "surface"]);
+
+export const comments = pgTable("comments", {
+  id: id(),
+  orgId: orgId(),
+  targetType: commentTarget("target_type").notNull(),
+  targetId: uuid("target_id").notNull(),
+  parentId: uuid("parent_id"),
+  body: text("body").notNull(),
+  authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index("comments_target").on(t.targetType, t.targetId)]);
+
+export const activity = pgTable("activity", {
+  id: id(),
+  orgId: orgId(),
+  actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
+  summary: text("summary").notNull(),
+  link: text("link"),
+  createdAt: createdAt(),
+}, (t) => [index("activity_org").on(t.orgId, t.createdAt)]);
+
+export const notifications = pgTable("notifications", {
+  id: id(),
+  orgId: orgId(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  text: text("text").notNull(),
+  link: text("link"),
+  readAt: timestamp("read_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index("notifications_user").on(t.userId, t.createdAt)]);

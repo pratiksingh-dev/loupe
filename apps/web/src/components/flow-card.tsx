@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import type { FlowSummary } from "@/lib/api";
+import type { FlowMetricsSummary, FlowSummary } from "@/lib/api";
 import { Badge, ScreenThumb } from "@/components/ui";
+import { Delta, fmtPct } from "@/components/numbers";
 
-export function FlowCard({ flow }: { flow: FlowSummary }) {
+export function FlowCard({ flow, metrics }: { flow: FlowSummary; metrics?: FlowMetricsSummary }) {
   const shown = flow.preview.slice(0, 3);
   const extra = flow.screens - shown.length;
   return (
@@ -30,6 +31,19 @@ export function FlowCard({ flow }: { flow: FlowSummary }) {
           {flow.branches > 0 && <Badge tone="accent">+{flow.branches} paths</Badge>}
         </div>
       </div>
+      {metrics?.conversion != null && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-xs">
+          <span>
+            <b className="text-sm font-semibold tabular-nums">{fmtPct(metrics.conversion)}</b> <span className="text-muted">convert</span>
+          </span>
+          <Delta value={metrics.change} />
+          {metrics.biggestDrop && (
+            <span className="min-w-0 truncate text-muted">
+              most leave at <span className="text-danger">{metrics.biggestDrop.name}</span>
+            </span>
+          )}
+        </div>
+      )}
     </Link>
   );
 }

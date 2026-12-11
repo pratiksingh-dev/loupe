@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { getMe } from "@/lib/api";
-import { Card, Field, Input, PageHeader } from "@/components/ui";
+import { can, getMe } from "@/lib/api";
+import { ButtonLink, Card, Field, Input, PageHeader } from "@/components/ui";
 import { DeleteAccount, SubmitButton, ThemeToggle } from "@/components/client";
 import { updateProfile, updateWorkspace } from "../actions";
 
@@ -21,6 +21,7 @@ function Section({ title, description, children }: { title: string; description:
 
 export default async function SettingsPage() {
   const me = await getMe();
+  const admin = can(me.workspace.role, "admin");
   return (
     <>
       <PageHeader title="Settings" />
@@ -45,14 +46,23 @@ export default async function SettingsPage() {
           <Card className="p-5">
             <form action={updateWorkspace} className="grid gap-4">
               <Field label="Workspace name" htmlFor="ws">
-                <Input id="ws" name="name" defaultValue={me.workspace.name} required maxLength={80} disabled={me.workspace.role !== "owner"} />
+                <Input id="ws" name="name" defaultValue={me.workspace.name} required maxLength={80} disabled={!admin} />
               </Field>
               <div>
-                <SubmitButton pendingText="Saving…" disabled={me.workspace.role !== "owner"}>
+                <SubmitButton pendingText="Saving…" disabled={!admin}>
                   Save workspace
                 </SubmitButton>
               </div>
             </form>
+          </Card>
+        </Section>
+
+        <Section title="Team" description={`You are ${me.workspace.role === "admin" || me.workspace.role === "owner" ? "an" : "a"} ${me.workspace.role} here.`}>
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
+            <p className="text-sm text-muted">Invite people with a link and choose what they can do: view, edit or administer.</p>
+            <ButtonLink href="/settings/team" variant="secondary">
+              Manage team
+            </ButtonLink>
           </Card>
         </Section>
 

@@ -8,6 +8,10 @@ import { schema, type Db } from "@loupe/db";
 import {
   addDesignSource,
   createAuth,
+  describeInvite,
+  listWorkspaces,
+  logActivity,
+  unreadCount,
   createVault,
   deleteDesignSource,
   deleteUserAndData,
@@ -31,6 +35,9 @@ import {
   type Workspace,
 } from "@loupe/services";
 import { loadConfig, type ApiConfig } from "./config.js";
+import { HttpError } from "./http-error.js";
+import { changed } from "./live.js";
+import { need, registerProductRoutes } from "./routes.js";
 
 export interface AppDeps {
   db?: Db; // optional so the app boots (and status works) without a database
@@ -39,11 +46,6 @@ export interface AppDeps {
   registry?: AdapterRegistry;
 }
 
-class HttpError extends Error {
-  constructor(public statusCode: number, message: string) {
-    super(message);
-  }
-}
 
 interface RequestCtx {
   user: { id: string; name: string; email: string; image?: string | null };
@@ -149,6 +151,14 @@ export async function buildApp(deps: AppDeps = {}) {
       .map((meta) => ({ ...meta, configured: meta.auth !== "oauth" || !!config.oauthApps[meta.id] })),
   }));
 
+  /** What an invite link is for, shown before signing in. */
+  app.get("/v1/invites/:token", async (req) => {
+    const { token } = z.object({ token: z.string().min(10).max(100) }).parse(req.params);
+    const invite = await describeInvite(services().db, token);
+    if (!invite) throw new HttpError(404, "This invite link has expired or was already used. Ask for a new one.");
+    return { invite };
+  });
+
   /** Integration OAuth redirect target (called by the vendor; protected by signed state, not the session). */
   app.get("/v1/oauth/:adapterId/callback", async (req, reply) => {
     const { adapterId } = req.params as { adapterId: string };
@@ -179,10 +189,16 @@ export async function buildApp(deps: AppDeps = {}) {
   /* ---------- signed-in routes ---------- */
   await app.register(async (r) => {
     r.addHook("onRequest", requireUser);
+    // Pages poll /v1/live and refresh when someone else changed something.
+    r.addHook("onResponse", async (req, reply) => {
+      if (req.method !== "GET" && reply.statusCode < 400 && req.ctx?.workspace) changed(req.ctx.workspace.orgId, req.ctx.user.id);
+    });
 
     r.get("/v1/me", async (req) => ({
       user: req.ctx.user,
       workspace: { id: req.ctx.workspace.orgId, name: req.ctx.workspace.name, role: req.ctx.workspace.role },
+      workspaces: await listWorkspaces(services().db, req.ctx.user.id),
+      unread: await unreadCount(services().db, req.ctx.workspace.orgId, req.ctx.user.id),
       overview: await workspaceOverview(services().db, req.ctx.workspace.orgId),
     }));
 
@@ -199,7 +215,7 @@ export async function buildApp(deps: AppDeps = {}) {
 
     r.patch("/v1/workspace", async (req) => {
       const body = z.object({ name: z.string().trim().min(1).max(80) }).parse(req.body);
-      if (req.ctx.workspace.role !== "owner") throw new HttpError(403, "Only the owner can rename the workspace");
+      need(req, "admin");
       await renameWorkspace(services().db, req.ctx.workspace.orgId, body.name);
       return { ok: true };
     });
@@ -210,6 +226,7 @@ export async function buildApp(deps: AppDeps = {}) {
     }));
 
     r.delete("/v1/integrations/:id", async (req) => {
+      need(req, "admin");
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
       if (!(await disconnectIntegration(services().db, req.ctx.workspace.orgId, id))) throw new HttpError(404, "Not found");
       return { ok: true };
@@ -217,6 +234,7 @@ export async function buildApp(deps: AppDeps = {}) {
 
     /** Begin integration OAuth: returns the vendor consent URL with a signed, expiring state. */
     r.post("/v1/oauth/:adapterId/start", async (req) => {
+      need(req, "admin");
       const { adapterId } = req.params as { adapterId: string };
       const adapter = registry.get<AnyAdapter>(adapterId);
       const oauth = "oauth" in adapter ? adapter.oauth : undefined;
@@ -231,6 +249,7 @@ export async function buildApp(deps: AppDeps = {}) {
     r.get("/v1/design-sources", async (req) => ({ sources: await listDesignSources(services(), req.ctx.workspace.orgId) }));
 
     r.post("/v1/design-sources", async (req) => {
+      need(req, "editor");
       const body = z.object({ file: z.string().min(1).max(2000), adapterId: z.string().default("figma") }).parse(req.body);
       const svc = services();
       const ws = req.ctx.workspace;
@@ -238,6 +257,7 @@ export async function buildApp(deps: AppDeps = {}) {
       if (!integration) throw new HttpError(400, "Connect Figma first.");
       const source = await addDesignSource(svc, { ...ws, integrationId: integration.id, adapterId: body.adapterId, file: body.file });
       const sync = await syncDesignSource(svc, source.id, ws.orgId); // free tier: inline
+      await logActivity(svc.db, ws.orgId, req.ctx.user.id, `imported ${sync.name} from Figma (${sync.flows} flows)`, "/flows");
       return { source: { id: source.id }, sync };
     });
 
@@ -249,11 +269,13 @@ export async function buildApp(deps: AppDeps = {}) {
     });
 
     r.post("/v1/design-sources/:id/sync", async (req) => {
+      need(req, "editor");
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
       return { sync: await syncDesignSource(services(), id, req.ctx.workspace.orgId) };
     });
 
     r.delete("/v1/design-sources/:id", async (req) => {
+      need(req, "editor");
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
       if (!(await deleteDesignSource(services().db, req.ctx.workspace.orgId, id))) throw new HttpError(404, "Not found");
       return { ok: true };
@@ -268,6 +290,8 @@ export async function buildApp(deps: AppDeps = {}) {
       if (!flow) throw new HttpError(404, "Flow not found");
       return { flow };
     });
+
+    await registerProductRoutes(r, services);
   });
 
   return app;

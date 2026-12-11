@@ -1,7 +1,8 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
 import type { AdapterRegistry, AnyAdapter, Credentials, OAuthAppConfig, OAuthTokens } from "@loupe/connectors";
 import type { Vault } from "./crypto.js";
+import { UserFacingError } from "./errors.js";
 
 export interface ServiceDeps {
   db: Db;
@@ -43,6 +44,47 @@ export async function saveOAuthIntegration(
     .returning();
   if (!row) throw new Error("Failed to save integration");
   return toSummary(row);
+}
+
+/**
+ * Store an API-key style connection (e.g. Tableau) after checking it works.
+ * The fields are encrypted; only a display name is kept in clear.
+ */
+export async function saveApiKeyIntegration(
+  deps: Pick<ServiceDeps, "db" | "vault" | "registry">,
+  orgId: string,
+  adapterId: string,
+  creds: Credentials,
+): Promise<IntegrationSummary> {
+  const adapter = deps.registry.get<AnyAdapter>(adapterId);
+  if (adapter.meta.auth !== "apiKey") throw new UserFacingError(`${adapter.meta.name} connects with OAuth.`);
+  const fields = adapter.meta.credentialFields ?? [];
+  const keys = fields.length ? fields.map((f) => f.key) : Object.keys(creds);
+  const clean = Object.fromEntries(keys.map((k) => [k, (creds[k] ?? "").trim()]));
+  const health = await adapter.testConnection(clean);
+  if (!health.ok) throw new UserFacingError(health.message ?? `${adapter.meta.name} didn't accept those details.`);
+  let account = "default";
+  let displayName: string | null = null;
+  if (adapterId === "tableau") {
+    const host = new URL(clean.serverUrl!).host;
+    account = `${host}/${clean.site ?? ""}`;
+    displayName = clean.site ? `${clean.site} on ${host}` : host;
+  }
+  const credentialsEnc = deps.vault.encrypt(clean);
+  const [row] = await deps.db
+    .insert(schema.integrations)
+    .values({ orgId, adapterId, externalAccountId: account, displayName, credentialsEnc, active: true })
+    .onConflictDoUpdate({
+      target: [schema.integrations.orgId, schema.integrations.adapterId, schema.integrations.externalAccountId],
+      set: { credentialsEnc, displayName, active: true },
+    })
+    .returning();
+  // One active connection per tool: older ones (another server or site) are switched off.
+  await deps.db
+    .update(schema.integrations)
+    .set({ active: false, credentialsEnc: "" })
+    .where(and(eq(schema.integrations.orgId, orgId), eq(schema.integrations.adapterId, adapterId), sql`${schema.integrations.id} <> ${row!.id}`));
+  return toSummary(row!);
 }
 
 export async function listIntegrations(db: Db, orgId: string): Promise<IntegrationSummary[]> {

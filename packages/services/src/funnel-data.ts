@@ -1,0 +1,399 @@
+/**
+ * Pure functions for funnel numbers: reading CSV exports (Tableau or anything else),
+ * guessing which columns hold what, and turning daily numbers into funnels and trends.
+ * No database access, so they're easy to test.
+ */
+
+/* ---------------- CSV ---------------- */
+
+/**
+ * RFC 4180-ish CSV parser: quoted fields, escaped quotes, CRLF. The separator (comma, tab or
+ * semicolon, as in Tableau and Excel exports) is read from the first line. Header names are trimmed.
+ */
+export function parseCsv(input: string): Record<string, string>[] {
+  input = input.replace(/^﻿/, "");
+  const firstEnd = input.search(/\r|\n/);
+  const first = firstEnd === -1 ? input : input.slice(0, firstEnd);
+  const count = (ch: string) => first.split(ch).length - 1;
+  const sep = [",", "\t", ";"].sort((a, b) => count(b) - count(a))[0]!;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQ = false;
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i]!;
+    if (inQ) {
+      if (c === '"' && input[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') inQ = false;
+      else field += c;
+    } else if (c === '"') inQ = true;
+    else if (c === sep) {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && input[i + 1] === "\n") i++;
+      row.push(field);
+      field = "";
+      if (row.some((f) => f.trim())) rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  row.push(field);
+  if (row.some((f) => f.trim())) rows.push(row);
+  const [head, ...body] = rows;
+  if (!head) return [];
+  const keys = head.map((h, i) => h.trim() || `Column ${i + 1}`);
+  return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+}
+
+/* ---------------- Values ---------------- */
+
+export type DateFormat = "auto" | "dmy" | "mdy";
+
+/** Platform names as people write them → android | ios | web | all | (as written). */
+export function normPlatform(v: string | undefined | null): string {
+  const s = (v ?? "").trim().toLowerCase();
+  if (!s || s === "all" || s === "total" || s === "(all)") return "all";
+  if (/android/.test(s)) return "android";
+  if (/ios|iphone|ipad|apple/.test(s)) return "ios";
+  if (/web|desktop|mweb|browser/.test(s)) return "web";
+  return s;
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+function iso(y: number, mo: number, d: number) {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+/** A date as YYYY-MM-DD, from 2026-12-01, 01/12/2026, 12/1/26, "1 December 2026" or "December 1, 2026". */
+export function parseDay(v: string, fmt: DateFormat = "auto"): string | null {
+  const s = v.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return iso(+m[1]!, +m[2]!, +m[3]!);
+  m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (m) {
+    const a = +m[1]!;
+    const b = +m[2]!;
+    const y = m[3]!.length === 2 ? 2000 + +m[3]! : +m[3]!;
+    const dmy = fmt === "dmy" || (fmt === "auto" && a > 12);
+    if (!dmy && fmt === "auto" && b > 12) return iso(y, a, b);
+    return dmy ? iso(y, b, a) : iso(y, a, b);
+  }
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]{3})[a-z]*,?\s+(\d{4})/);
+  if (m && MONTHS.includes(m[2]!.toLowerCase())) return iso(+m[3]!, MONTHS.indexOf(m[2]!.toLowerCase()) + 1, +m[1]!);
+  m = s.match(/^([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/);
+  if (m && MONTHS.includes(m[1]!.toLowerCase())) return iso(+m[3]!, MONTHS.indexOf(m[1]!.toLowerCase()) + 1, +m[2]!);
+  return null;
+}
+
+/** "1,204" → 1204; blanks and text → NaN. */
+export function parseNum(v: string | undefined): number {
+  const raw = String(v ?? "").replace(/[,\s%]/g, "");
+  if (!raw) return NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n) : NaN;
+}
+
+export const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+export const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/* ---------------- Column mapping ---------------- */
+
+/**
+ * long: one row per step (a step column and a users column), e.g. Tableau's "Measure Names / Measure Values".
+ * wide: one column per step.
+ */
+export type ColumnMapping =
+  | { format: "long"; step: string; value: string; date?: string | null; platform?: string | null; segment?: string | null }
+  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null };
+
+const SEGMENT = /persona|segment|employment|cohort|user type|customer type/i;
+
+/** Guess which columns hold what, from header names and values. */
+export function guessMapping(headers: string[], rows: Record<string, string>[]): ColumnMapping {
+  const find = (re: RegExp) => headers.find((h) => re.test(h)) ?? null;
+  const date = find(/date|day|week|month/i);
+  const platform = find(/platform|device|\bos\b|source/i);
+  const sample = rows.slice(0, 20);
+  const numeric = headers.filter(
+    (h) => h !== date && h !== platform && sample.some((r) => r[h]) && sample.every((r) => !r[h] || !Number.isNaN(parseNum(r[h]))),
+  );
+  const text = headers.filter((h) => h !== date && h !== platform && !numeric.includes(h));
+  const segment = text.find((h) => SEGMENT.test(h)) ?? null;
+  const stepCandidates = text.filter((h) => h !== segment);
+  if (stepCandidates.length >= 1 && numeric.length >= 1) {
+    const step = stepCandidates.find((h) => /step|stage|event|screen|funnel|measure names/i.test(h)) ?? stepCandidates[0]!;
+    const value = numeric.find((h) => /users|count|value|measure values|sessions|number/i.test(h)) ?? numeric[0]!;
+    return { format: "long", step, value, date, platform, segment };
+  }
+  return { format: "wide", steps: numeric, date, platform, segment };
+}
+
+export interface MetricPoint {
+  label: string;
+  platform: string;
+  segment: string;
+  day: string;
+  users: number;
+}
+
+/** Rows + mapping → one point per step label, platform, segment and day (duplicates summed). */
+export function collectPoints(
+  rows: Record<string, string>[],
+  mapping: ColumnMapping,
+  opts: { dateFormat?: DateFormat; today?: string } = {},
+): { points: MetricPoint[]; badDates: string[] } {
+  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const agg = new Map<string, MetricPoint>();
+  const badDates = new Set<string>();
+  const add = (p: MetricPoint) => {
+    const k = `${p.label}\u0000${p.platform}\u0000${p.segment}\u0000${p.day}`;
+    const cur = agg.get(k);
+    if (cur) cur.users += p.users;
+    else agg.set(k, { ...p });
+  };
+  for (const r of rows) {
+    const day = mapping.date ? parseDay(r[mapping.date] ?? "", opts.dateFormat) : today;
+    if (!day) {
+      badDates.add(r[mapping.date!] ?? "");
+      continue;
+    }
+    const platform = mapping.platform ? normPlatform(r[mapping.platform]) : "all";
+    const segment = mapping.segment ? (r[mapping.segment] ?? "").trim().replace(/^\(all\)$/i, "") : "";
+    if (mapping.format === "long") {
+      const label = (r[mapping.step] ?? "").trim();
+      const users = parseNum(r[mapping.value]);
+      if (label && !Number.isNaN(users)) add({ label, platform, segment, day, users });
+    } else {
+      for (const col of mapping.steps) {
+        const users = parseNum(r[col]);
+        if (!Number.isNaN(users)) add({ label: col.trim(), platform, segment, day, users });
+      }
+    }
+  }
+  // "all" rows only count when the file has no per-platform rows for that step, segment and day.
+  const all = [...agg.values()];
+  const split = new Set(all.filter((p) => p.platform !== "all").map((p) => `${p.label}|${p.segment}|${p.day}`));
+  return { points: all.filter((p) => p.platform !== "all" || !split.has(`${p.label}|${p.segment}|${p.day}`)), badDates: [...badDates] };
+}
+
+/** Step labels in the order people reach them (most users first for long data, column order for wide). */
+export function orderedLabels(points: MetricPoint[], mapping: ColumnMapping): string[] {
+  if (mapping.format === "wide") return mapping.steps.map((s) => s.trim()).filter((l) => points.some((p) => p.label === l));
+  const totals = new Map<string, number>();
+  for (const p of points) totals.set(p.label, (totals.get(p.label) ?? 0) + p.users);
+  return [...totals.keys()].sort((a, b) => totals.get(b)! - totals.get(a)!);
+}
+
+/** Loose name key: "Delivery slot " ≈ "delivery-slot" ≈ "DeliverySlot". */
+export const nameKey = (s: string) =>
+  s
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .replace(/^\s*\d+[\s.)-]+/, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+/** Pick the screen for each label by name; labels with no match map to null. */
+export function matchLabels(labels: string[], screens: { id: string; name: string }[]): Record<string, string | null> {
+  const byKey = new Map<string, string>();
+  for (const s of screens) if (!byKey.has(nameKey(s.name))) byKey.set(nameKey(s.name), s.id);
+  return Object.fromEntries(labels.map((l) => [l, byKey.get(nameKey(l)) ?? null]));
+}
+
+/* ---------------- Funnels ---------------- */
+
+export interface MetricRow {
+  surfaceId: string;
+  platform: string;
+  segment: string;
+  day: string;
+  users: number;
+}
+
+/**
+ * One number per surface, platform and day. With a segment: that segment's rows. Without:
+ * the everyone row ("") when the data has one, else the sum of the segments.
+ */
+export function dailyValues(rows: MetricRow[], segment: string | null): MetricRow[] {
+  const groups = new Map<string, { base: MetricRow; everyone: number | null; sum: number }>();
+  for (const r of rows) {
+    if (segment !== null && r.segment !== segment) continue;
+    const k = `${r.surfaceId}|${r.platform}|${r.day}`;
+    const g = groups.get(k) ?? { base: { ...r, segment: segment ?? "" }, everyone: null, sum: 0 };
+    if (r.segment === "") g.everyone = r.users;
+    g.sum += r.users;
+    groups.set(k, g);
+  }
+  return [...groups.values()].map((g) => ({ ...g.base, users: segment === null && g.everyone !== null ? g.everyone : g.sum }));
+}
+
+export interface FunnelStep {
+  key: string; // step id (design node id)
+  surfaceId: string | null;
+  users: number | null; // null = no numbers for this step
+  pct: number | null; // share of the first measured step
+  dropFromPrev: number | null; // % of the previous measured step who didn't reach this one
+  /** % of people on this step who don't reach the next measured step ("leave here"). */
+  leave: number | null;
+}
+export interface Funnel {
+  platform: string;
+  steps: FunnelStep[];
+  conversion: number | null;
+}
+
+export const PLATFORM_ORDER = ["android", "ios", "web"];
+
+/** Users per surface and platform ("all" = every platform) between two days, inclusive. */
+export function totalsBetween(daily: MetricRow[], from: string, to: string) {
+  const out = new Map<string, number>(); // `${surface}|${platform}`
+  for (const r of daily) {
+    if (r.day < from || r.day > to) continue;
+    for (const p of r.platform === "all" ? ["all"] : [r.platform, "all"]) {
+      const k = `${r.surfaceId}|${p}`;
+      out.set(k, (out.get(k) ?? 0) + r.users);
+    }
+  }
+  return out;
+}
+
+export function buildFunnel(steps: { key: string; surfaceId: string | null }[], totals: Map<string, number>, platform: string): Funnel {
+  const usersOf = (sid: string | null) => (sid ? totals.get(`${sid}|${platform}`) : undefined);
+  let first: number | null = null;
+  let prev: number | null = null;
+  let last: number | null = null;
+  let measured = 0;
+  const out = steps.map((s) => {
+    const u = usersOf(s.surfaceId);
+    if (u === undefined) return { key: s.key, surfaceId: s.surfaceId, users: null, pct: null, dropFromPrev: null, leave: null };
+    measured++;
+    first ??= u;
+    const step: FunnelStep = {
+      key: s.key,
+      surfaceId: s.surfaceId,
+      users: u,
+      pct: first ? round1((100 * u) / first) : 0,
+      dropFromPrev: prev === null ? null : prev ? round1(100 - (100 * u) / prev) : 0,
+      leave: null,
+    };
+    prev = u;
+    last = u;
+    return step;
+  });
+  // "Leave here" is the next measured step's drop, seen from this step.
+  let nextDrop: number | null = null;
+  for (let i = out.length - 1; i >= 0; i--) {
+    const s = out[i]!;
+    if (s.users === null) continue;
+    s.leave = nextDrop;
+    nextDrop = s.dropFromPrev;
+  }
+  return { platform, steps: out, conversion: measured > 1 && first ? round1((100 * last!) / first) : null };
+}
+
+/** Steps where a platform loses clearly more people than everyone: at least 10 points, on 30+ people. */
+export function markOutliers(all: Funnel, platformFunnels: Funnel[]) {
+  const out: { platform: string; key: string; drop: number; allDrop: number }[] = [];
+  for (const f of platformFunnels) {
+    f.steps.forEach((s, i) => {
+      const a = all.steps[i];
+      if (s.leave !== null && a?.leave != null && (s.users ?? 0) >= 30 && s.leave - a.leave >= 10) {
+        out.push({ platform: f.platform, key: s.key, drop: s.leave, allDrop: a.leave });
+      }
+    });
+  }
+  return out;
+}
+
+/** The step that loses the largest share of its people. */
+export function biggestLeave(f: Funnel): { key: string; drop: number } | null {
+  let best: { key: string; drop: number } | null = null;
+  for (const s of f.steps) if (s.leave !== null && s.leave > 0 && (!best || s.leave > best.drop)) best = { key: s.key, drop: s.leave };
+  return best;
+}
+
+/** Daily conversion from the first to the last surface, for the trend line. */
+export function dailyTrend(daily: MetricRow[], firstSurface: string, lastSurface: string, platform: string, from: string, to: string) {
+  const days = new Map<string, { first: number; last: number }>();
+  for (const r of daily) {
+    if (r.day < from || r.day > to) continue;
+    if (platform !== "all" && r.platform !== platform) continue;
+    if (r.surfaceId !== firstSurface && r.surfaceId !== lastSurface) continue;
+    const d = days.get(r.day) ?? { first: 0, last: 0 };
+    if (r.surfaceId === firstSurface) d.first += r.users;
+    if (r.surfaceId === lastSurface) d.last += r.users;
+    days.set(r.day, d);
+  }
+  return [...days.entries()]
+    .filter(([, v]) => v.first > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([day, v]) => ({ day, first: v.first, last: v.last, conversion: round1((100 * v.last) / v.first) }));
+}
+
+/** Share of people at one surface who reach the next, in a window. */
+export function conversionBetween(daily: MetricRow[], from: string, to: string, a: string, b: string, platform = "all") {
+  const t = totalsBetween(daily, from, to);
+  const ua = t.get(`${a}|${platform}`) ?? 0;
+  const ub = t.get(`${b}|${platform}`) ?? 0;
+  return ua ? { users: ua, next: ub, rate: round1((100 * ub) / ua) } : null;
+}
+
+/* ---------------- Research → step suggestion ---------------- */
+
+const STOP = new Set(
+  "a an the and or but i me my we you it its is was were be been am are to of in on at for with from this that there then than so not no do did does dont didnt cant could would should have has had just really very too also when where which who what how why if as by up out about into after before again get got keep kept page screen app site website user users people".split(
+    " ",
+  ),
+);
+
+/** Very small stemmer: enough to match pay/paying/payment, coupon/coupons. */
+const stem = (t: string) => t.replace(/(ments|ment|ings|ing|ed|es|s)$/, "") || t;
+
+export const tokens = (s: string): string[] =>
+  s
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .map(stem)
+    .filter((t) => t.length > 2 && !STOP.has(t));
+
+export interface StepVocab {
+  id: string;
+  /** Names it is known by: the surface's name and its screens' names. */
+  names: string[];
+}
+
+/**
+ * Suggest the step a research note is about from the words in it. Name words count double for
+ * whole-name matches. Returns null when nothing matches; a person confirms every suggestion.
+ */
+export function suggestStep(text: string, steps: StepVocab[]): { id: string; matched: string[] } | null {
+  const words = new Set(tokens(text));
+  const original = new Map<string, string>();
+  for (const w of text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/)) if (w && !original.has(stem(w))) original.set(stem(w), w);
+  let best: { id: string; matched: string[]; score: number } | null = null;
+  for (const s of steps) {
+    const nameToks = new Set(s.names.flatMap(tokens));
+    const matched: string[] = [];
+    let score = 0;
+    for (const w of words) {
+      if (nameToks.has(w)) {
+        score += 1;
+        matched.push(original.get(w) ?? w);
+      }
+    }
+    // A whole multi-word name in the note ("delivery slot") is a strong signal.
+    for (const n of s.names) {
+      const nt = tokens(n);
+      if (nt.length > 1 && nt.every((t) => words.has(t))) score += 2;
+    }
+    if (score > 0 && (!best || score > best.score)) best = { id: s.id, matched, score };
+  }
+  return best ? { id: best.id, matched: best.matched } : null;
+}

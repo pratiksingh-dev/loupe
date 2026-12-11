@@ -4,8 +4,8 @@
  */
 import type { Experiment, MetricDefinition, MetricValue, TimeWindow } from "@loupe/core";
 
-export type Capability = "design" | "events" | "funnels" | "experiments" | "replay";
-export type AdapterKind = "design" | "analytics" | "experiments" | "replay";
+export type Capability = "design" | "events" | "funnels" | "experiments" | "replay" | "reports";
+export type AdapterKind = "design" | "analytics" | "experiments" | "replay" | "reports";
 
 export type Credentials = Record<string, string>;
 
@@ -111,9 +111,22 @@ export interface AnalyticsAdapter extends BaseAdapter {
   queryMetric(creds: Credentials, q: MetricQuery): Promise<MetricValue>;
 }
 
+/* ---------- BI reports (Tableau…): tables of numbers we map onto flows ---------- */
+export interface ReportViewDTO {
+  id: string;
+  name: string;
+  /** Workbook / folder the view lives in. */
+  group: string | null;
+}
+export interface ReportAdapter extends BaseAdapter {
+  listViews(creds: Credentials): Promise<ReportViewDTO[]>;
+  /** The view's data as CSV text. */
+  viewCsv(creds: Credentials, viewId: string): Promise<string>;
+}
+
 /* ---------- Experiments ---------- */
 export interface ExperimentAdapter extends BaseAdapter {
   listExperiments(creds: Credentials, since?: Date): Promise<Omit<Experiment, "id">[]>;
 }
 
-export type AnyAdapter = DesignAdapter | AnalyticsAdapter | ExperimentAdapter;
+export type AnyAdapter = DesignAdapter | AnalyticsAdapter | ExperimentAdapter | ReportAdapter;

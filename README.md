@@ -2,6 +2,18 @@
 
 Live product numbers on your design flows.
 
+## What it does
+
+- **Design import** – connect Figma; each file's prototype flows become journeys of screens. Re-syncing keeps flow ids, so numbers stay attached.
+- **Funnel numbers** – per flow, upload a CSV (long or wide, any separator, with optional platform/segment columns) or pick a **Tableau** view. Loupe guesses the columns, matches labels to screens, and stores daily counts per screen, platform and segment.
+- **Flow analytics** – conversion, change vs the previous period, the step people leave most, a daily trend by platform, and platforms that lose clearly more people than average at a step.
+- **Paths** – named routes through a flow (e.g. one per persona), each with an optional segment.
+- **Steps** – each screen's states (error, empty, …) and per-platform versions, its numbers, ideas, research and discussion.
+- **Ideas** – a hypothesis on a step; once shipped, Loupe compares conversion to the next step 14 days before vs after.
+- **Research** – paste or upload notes (CSV); each is matched to the step it is most likely about.
+- **Team** – roles (owner, admin, editor, viewer), invite links, several workspaces per person, comments with @mentions, notifications, an activity feed, and live updates with presence.
+- **Sample data** – "Add sample data" on Home (or `LOUPE_DEV_SEED=true` locally) creates a lending app with 60 days of numbers.
+
 ## Architecture
 
 Modular monolith in a pnpm + Turborepo monorepo. Background jobs live in `packages/jobs` and run either
@@ -15,9 +27,10 @@ apps/
 packages/
   core/         Canonical domain model (zod) — features build ONLY on these types
   db/           Drizzle schema, client, migrations (Postgres on Neon)
-  connectors/   Adapter contracts + registry + adapters (figma, amplitude, …)
+  connectors/   Adapter contracts + registry + adapters (figma, amplitude, tableau, …)
   jobs/         BullMQ queues + workers (Redis = Render Key Value)
-  services/     Use-cases: credential vault, OAuth state, workspace, design-file sync
+  services/     Use-cases: credential vault, OAuth state, workspaces & roles, design-file sync,
+                funnel numbers (CSV/Tableau), analytics, ideas, research, comments, sample data
 ```
 
 Adding an integration = write one adapter in `packages/connectors/src/adapters/` and register it in `createRegistry()`.
@@ -47,7 +60,11 @@ Useful commands:
 
 ## Accounts
 
-Sign-in (email + password, Google, Figma) uses [Better Auth](https://better-auth.com) inside the API, with users stored in our Postgres. The web app proxies `/api/auth/*` to the API so session cookies are first-party. Every user gets a personal workspace; all data is scoped to it.
+Sign-in (email + password, Google, Figma) uses [Better Auth](https://better-auth.com) inside the API, with users stored in our Postgres. The web app proxies `/api/auth/*` (and `/api/live`) to the API so session cookies are first-party. Every user gets a personal workspace; all data is scoped to the current workspace. Owners and admins invite people by link (Settings → Team) as admin, editor or viewer; viewers can read and comment but not change anything.
+
+Notes:
+- Live updates and presence are kept in the API's memory, so they assume a single API instance.
+- CSV uploads through the web app are capped at 4 MB (Vercel's request limit). Tableau needs a personal access token and an https server URL; it is connected on the Integrations page.
 
 ## Delivery pipeline
 

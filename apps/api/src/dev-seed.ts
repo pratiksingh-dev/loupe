@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
-import { createAuth, createVault, getOrCreateWorkspace, saveOAuthIntegration } from "@loupe/services";
+import { createAuth, createDemoData, createVault, getOrCreateWorkspace, saveOAuthIntegration } from "@loupe/services";
 
 /** Local-only sample account. Sign in at http://localhost:3100/login with these. */
 export const DEV_USER = { email: "dev@loupe.local", password: "loupe-dev-password", name: "Dev Designer" };
@@ -20,6 +20,9 @@ export async function seedDevData(db: Db) {
     { db, vault },
     { orgId: ws.orgId, adapterId: "figma", tokens: { accessToken: "dev-fake", accountId: "dev", accountName: "Dev Designer" } },
   );
+
+  // The sample lending app: two flows with 60 days of numbers, paths, ideas, research and a comment.
+  await createDemoData(db, ws, user!);
 
   const existing = await db.select().from(schema.designSources).where(eq(schema.designSources.externalKey, "DevSampleFile01"));
   if (existing.length) return;

@@ -2,11 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import type { FlowSummary } from "@/lib/api";
+import type { FlowMetricsSummary, FlowSummary } from "@/lib/api";
 import { Input } from "@/components/ui";
 import { FlowCard } from "@/components/flow-card";
 
-export function FlowGrid({ flows }: { flows: FlowSummary[] }) {
+export function FlowGrid({ flows, metrics = {} }: { flows: FlowSummary[]; metrics?: Record<string, FlowMetricsSummary> }) {
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -23,7 +23,7 @@ export function FlowGrid({ flows }: { flows: FlowSummary[] }) {
       )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {shown.map((flow) => (
-          <FlowCard key={flow.id} flow={flow} />
+          <FlowCard key={flow.id} flow={flow} metrics={metrics[flow.id]} />
         ))}
       </div>
       {shown.length === 0 && <p className="py-10 text-center text-sm text-muted">No flows match “{q}”.</p>}

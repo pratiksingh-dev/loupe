@@ -1,3 +1,4 @@
+export * from "./errors.js";
 export * from "./crypto.js";
 export * from "./workspace.js";
 export * from "./integrations.js";
@@ -5,3 +6,9 @@ export * from "./design-sources.js";
 export * from "./auth.js";
 export * from "./flows.js";
 export * from "./email.js";
+export * from "./funnel-data.js";
+export * from "./analytics.js";
+export * from "./research.js";
+export * from "./ideas.js";
+export * from "./collab.js";
+export * from "./demo.js";

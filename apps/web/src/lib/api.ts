@@ -48,9 +48,20 @@ export interface AdapterMeta {
   capabilities: string[];
   configured: boolean;
 }
+export type Role = "owner" | "admin" | "editor" | "viewer";
+const RANK: Record<Role, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
+export const can = (role: Role, needed: Role) => RANK[role] >= RANK[needed];
+
+export interface WorkspaceRef {
+  id: string;
+  name: string;
+  role: Role;
+}
 export interface Me {
   user: { id: string; name: string; email: string; image?: string | null };
-  workspace: { id: string; name: string; role: "owner" | "member" };
+  workspace: WorkspaceRef;
+  workspaces: WorkspaceRef[];
+  unread: number;
   overview: { figmaConnected: boolean; integrations: number; files: number; flows: number };
 }
 export interface Integration {
@@ -87,6 +98,197 @@ export interface FlowDetail extends Omit<FlowSummary, "preview"> {
   edges: { from: string; to: string; trigger?: string }[];
   mainPath: FlowStep[];
   sideScreens: FlowStep[];
+}
+
+/* ---------- numbers on flows ---------- */
+
+export interface FunnelStep {
+  key: string;
+  surfaceId: string | null;
+  users: number | null;
+  pct: number | null;
+  dropFromPrev: number | null;
+  /** % of people on this step who don't reach the next measured step. */
+  leave: number | null;
+}
+export interface Funnel {
+  platform: string;
+  steps: FunnelStep[];
+  conversion: number | null;
+}
+export interface PathInfo {
+  id: string;
+  name: string;
+  description: string | null;
+  segment: string | null;
+  nodeIds: string[];
+}
+export interface FlowAnalytics {
+  hasData: boolean;
+  anchor: string | null;
+  from: string | null;
+  to: string | null;
+  days: number;
+  path: PathInfo | null;
+  paths: PathInfo[];
+  steps: (FlowStep & { surfaceId: string | null })[];
+  funnel: Funnel | null;
+  platforms: string[];
+  byPlatform: Funnel[];
+  previousConversion: number | null;
+  change: number | null;
+  biggestDrop: { key: string; name: string; drop: number } | null;
+  outliers: { platform: string; key: string; drop: number; allDrop: number }[];
+  trend: { day: string; first: number; last: number; conversion: number }[];
+  trendPlatform: string;
+  markers: { day: string; ideaId: string; statement: string; stepName: string }[];
+  segments: string[];
+}
+export interface ImportSummary {
+  rows: number;
+  saved: number;
+  days: number;
+  from: string | null;
+  to: string | null;
+  platforms: string[];
+  segments: string[];
+  unmatched: string[];
+  skippedDates: number;
+}
+export interface ImportRecord {
+  id: string;
+  source: "csv" | "tableau";
+  sourceName: string | null;
+  summary: ImportSummary | null;
+  appliedAt: string | null;
+  by: string | null;
+}
+export type ColumnMapping =
+  | { format: "long"; step: string; value: string; date?: string | null; platform?: string | null; segment?: string | null }
+  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null };
+export type DateFormat = "auto" | "dmy" | "mdy";
+export interface ImportPreview {
+  id: string;
+  flowId: string;
+  source: "csv" | "tableau";
+  sourceName: string | null;
+  headers: string[];
+  sample: Record<string, string>[];
+  total: number;
+  settings: { mapping: ColumnMapping; dateFormat: DateFormat; labelMap: Record<string, string | null> };
+  labels: { label: string; users: number; nodeId: string | null }[];
+  screens: { id: string; name: string }[];
+  platforms: string[];
+  segments: string[];
+  from: string | null;
+  to: string | null;
+  badDates: string[];
+}
+export interface FlowMetricsSummary {
+  conversion: number | null;
+  change: number | null;
+  biggestDrop: { name: string; drop: number } | null;
+  anchor: string | null;
+}
+export interface IdeaResult {
+  before: { rate: number; users: number; from: string; to: string } | null;
+  after: { rate: number; users: number; from: string; to: string } | null;
+  change: number | null;
+  nextName: string | null;
+  note: string | null;
+}
+export type IdeaStatus = "idea" | "designing" | "shipped";
+export interface Idea {
+  id: string;
+  statement: string;
+  expected: string | null;
+  figmaUrl: string | null;
+  status: IdeaStatus;
+  shippedAt: string | null;
+  by: string | null;
+  createdAt: string;
+  flowId: string | null;
+  result: IdeaResult | null;
+}
+export interface Note {
+  id: string;
+  text: string;
+  sourceLabel: string | null;
+  status: "unlinked" | "suggested" | "confirmed";
+  matched: string[] | null;
+  surfaceId: string | null;
+  step: { nodeId: string; name: string; flowId: string; flowName: string } | null;
+  by: string | null;
+  createdAt: string;
+}
+export interface StepChoice {
+  nodeId: string;
+  name: string;
+  flowId: string;
+  flowName: string;
+  surfaceId: string | null;
+}
+export interface Comment {
+  id: string;
+  parentId: string | null;
+  body: string;
+  author: { id: string | null; name: string | null; image: string | null };
+  resolvedAt: string | null;
+  createdAt: string;
+  replies: Comment[];
+}
+export interface StepScreen {
+  mappingId: string | null;
+  nodeId: string;
+  name: string;
+  thumbnailUrl: string | null;
+  platform: string;
+  label: string | null;
+}
+export interface StepDetail {
+  step: FlowStep;
+  onMainPath: boolean;
+  position: number | null;
+  prev: FlowStep | null;
+  next: FlowStep | null;
+  surface: { id: string; name: string } | null;
+  screens: StepScreen[];
+  numbers: {
+    anchor: string | null;
+    from: string | null;
+    days: number;
+    rows: { platform: string; users: number; next: number | null; rate: number | null }[];
+    nextName: string | null;
+  };
+  frames: { id: string; name: string; pageName: string | null }[];
+}
+export interface Member {
+  userId: string;
+  name: string;
+  email: string;
+  image: string | null;
+  role: Role;
+  joinedAt: string;
+}
+export interface Invite {
+  id: string;
+  token: string;
+  role: Role;
+  expiresAt: string;
+}
+export interface ActivityItem {
+  id: string;
+  summary: string;
+  link: string | null;
+  createdAt: string;
+  actor: { id: string | null; name: string | null; image: string | null } | null;
+}
+export interface Notification {
+  id: string;
+  text: string;
+  link: string | null;
+  readAt: string | null;
+  createdAt: string;
 }
 
 export const getMe = () => api<Me>("/v1/me");

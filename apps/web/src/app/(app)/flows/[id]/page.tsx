@@ -1,24 +1,80 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, ArrowRight, BarChart3, CornerDownRight, ExternalLink, RefreshCw } from "lucide-react";
-import { api, ApiError, type FlowDetail } from "@/lib/api";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  BarChart3,
+  CornerDownRight,
+  Database,
+  ExternalLink,
+  Lightbulb,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Route,
+  Upload,
+} from "lucide-react";
+import {
+  api,
+  ApiError,
+  can,
+  getMe,
+  type Comment,
+  type FlowAnalytics,
+  type FlowDetail,
+  type Idea,
+  type ImportRecord,
+} from "@/lib/api";
 import { Badge, ButtonLink, Card, ScreenThumb, buttonClass } from "@/components/ui";
 import { SubmitButton } from "@/components/client";
+import { Comments } from "@/components/comments";
+import { Delta, ShareBar, TrendChart, fmtDay, fmtNum, fmtPct, platformName } from "@/components/numbers";
 import { resyncFile } from "../../actions";
-import { timeAgo } from "@/lib/utils";
+import { addDemoAction, syncTableauAction } from "../../product-actions";
+import { cn, timeAgo } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Flow" };
 
-export default async function FlowPage({ params }: { params: Promise<{ id: string }> }) {
+const PERIODS = [7, 14, 30, 60, 90];
+const STATUS_TONE = { idea: "neutral", designing: "accent", shipped: "success" } as const;
+
+type Search = { days?: string; path?: string; platform?: string };
+
+export default async function FlowPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
   const { id } = await params;
+  const sp = await searchParams;
+  const days = PERIODS.includes(Number(sp.days)) ? Number(sp.days) : 30;
+  const qs = new URLSearchParams({ days: String(days), ...(sp.path ? { path: sp.path } : {}), ...(sp.platform ? { platform: sp.platform } : {}) });
+
   let flow: FlowDetail;
+  let data: { analytics: FlowAnalytics; imports: ImportRecord[]; ideas: Idea[]; comments: Comment[]; stepThreads: Record<string, number> };
   try {
-    flow = (await api<{ flow: FlowDetail }>(`/v1/flows/${id}`)).flow;
+    [flow, data] = await Promise.all([
+      api<{ flow: FlowDetail }>(`/v1/flows/${id}`).then((r) => r.flow),
+      api<typeof data>(`/v1/flows/${id}/analytics?${qs}`),
+    ]);
   } catch (e) {
     if (e instanceof ApiError && (e.status === 404 || e.status === 400)) notFound();
     throw e;
   }
+  const me = await getMe();
+  const editor = can(me.workspace.role, "editor");
+  const a = data.analytics;
+  const href = (over: Partial<Search>) => {
+    const next = new URLSearchParams({ days: String(days), ...(a.path ? { path: a.path.id } : {}), ...(sp.platform ? { platform: sp.platform } : {}) });
+    for (const [k, v] of Object.entries(over)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    return `/flows/${flow.id}?${next}`;
+  };
+  const back = href({});
+  const isDemo = flow.source.externalKey.startsWith("LoupeDemo");
+  const hasTableau = data.imports.some((i) => i.source === "tableau");
+  const outlierKeys = new Set(a.outliers.map((o) => `${o.platform}|${o.key}`));
+  const first = a.funnel?.steps.find((s) => s.users !== null);
 
   const nameOf = new Map(flow.steps.map((s) => [s.id, s.name]));
   const mainLinks = new Set(flow.mainPath.slice(1).map((s, i) => `${flow.mainPath[i]!.id}>${s.id}`));
@@ -30,108 +86,392 @@ export default async function FlowPage({ params }: { params: Promise<{ id: strin
         <ArrowLeft className="size-4" /> All flows
       </Link>
 
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">{flow.name}</h1>
           <p className="mt-1 text-sm text-muted">
             {flow.source.name} · {flow.screens} screens · synced {timeAgo(flow.source.lastSyncedAt)}
           </p>
         </div>
-        <div className="flex gap-2">
-          <a
-            href={`https://www.figma.com/design/${flow.source.externalKey}`}
-            target="_blank"
-            rel="noreferrer"
-            className={buttonClass("secondary")}
-          >
-            <ExternalLink className="size-4" /> Open in Figma
-          </a>
-          <form action={resyncFile}>
-            <input type="hidden" name="id" value={flow.source.id} />
-            <input type="hidden" name="back" value={`/flows/${flow.id}`} />
-            <SubmitButton variant="secondary" pendingText="Syncing…">
-              <RefreshCw className="size-4" /> Re-sync
-            </SubmitButton>
-          </form>
+        <div className="flex flex-wrap gap-2">
+          {editor && (
+            <ButtonLink href={`/flows/${flow.id}/import`} variant={a.hasData ? "secondary" : "primary"}>
+              <Upload className="size-4" /> Add numbers
+            </ButtonLink>
+          )}
+          {editor && hasTableau && (
+            <form action={syncTableauAction}>
+              <input type="hidden" name="flowId" value={flow.id} />
+              <input type="hidden" name="back" value={back} />
+              <SubmitButton variant="secondary" pendingText="Syncing…">
+                <RefreshCw className="size-4" /> Sync from Tableau
+              </SubmitButton>
+            </form>
+          )}
+          {!isDemo && (
+            <a href={`https://www.figma.com/design/${flow.source.externalKey}`} target="_blank" rel="noreferrer" className={buttonClass("secondary")}>
+              <ExternalLink className="size-4" /> Figma
+            </a>
+          )}
+          {editor && !isDemo && (
+            <form action={resyncFile}>
+              <input type="hidden" name="id" value={flow.source.id} />
+              <input type="hidden" name="back" value={`/flows/${flow.id}`} />
+              <SubmitButton variant="ghost" pendingText="Syncing…">
+                <RefreshCw className="size-4" /> Re-sync
+              </SubmitButton>
+            </form>
+          )}
         </div>
       </div>
 
-      {/* The journey */}
-      <Card className="overflow-hidden">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-sm font-semibold">Main path</h2>
-          <Badge>{flow.mainPath.length} of {flow.screens} screens</Badge>
-        </div>
-        <ol className="flex gap-3 overflow-x-auto p-5" aria-label="Screens in order">
-          {flow.mainPath.map((step, i) => (
-            <li key={step.id} className="flex shrink-0 items-center gap-3">
-              <figure className="w-52">
-                <ScreenThumb name={step.name} src={step.thumbnailUrl} className="h-80 w-52" />
-                <figcaption className="mt-2.5 flex items-center gap-2">
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent">
-                    {i + 1}
-                  </span>
-                  <span className="truncate text-sm font-medium" title={step.name}>
-                    {step.name}
-                  </span>
-                </figcaption>
-                <div className="mt-2 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-[11px] text-muted">
-                  Conversion · <span className="italic">needs analytics</span>
-                </div>
-              </figure>
-              {i < flow.mainPath.length - 1 && <ArrowRight className="mb-16 size-5 shrink-0 text-muted" />}
-            </li>
+      {/* Path and period */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <nav className="flex flex-wrap items-center gap-1.5" aria-label="Paths">
+          <Route className="mr-1 size-4 text-muted" />
+          <Pill href={href({ path: undefined })} active={!a.path}>
+            Main path
+          </Pill>
+          {a.paths.map((p) => (
+            <Pill key={p.id} href={href({ path: p.id })} active={a.path?.id === p.id} title={p.description ?? undefined}>
+              {p.name}
+              {p.segment && !p.name.toLowerCase().startsWith(p.segment.toLowerCase()) && <span className="text-[10px] opacity-70">· {p.segment}</span>}
+            </Pill>
           ))}
-        </ol>
-      </Card>
-
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_360px]">
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold">Other paths</h2>
-          <p className="mt-0.5 text-xs text-muted">Back buttons, side sheets and branches found in the prototype.</p>
-          {flow.sideScreens.length > 0 && (
-            <div className="mt-4 flex gap-3 overflow-x-auto pb-1">
-              {flow.sideScreens.map((s) => (
-                <figure key={s.id} className="w-24 shrink-0">
-                  <ScreenThumb name={s.name} src={s.thumbnailUrl} className="h-36 w-24" />
-                  <figcaption className="mt-1 truncate text-xs" title={s.name}>
-                    {s.name}
-                  </figcaption>
-                </figure>
-              ))}
-            </div>
+          {editor && (
+            <Link href={`/flows/${flow.id}/paths`} className="ml-1 text-xs font-medium text-accent hover:underline">
+              {a.paths.length ? "Edit paths" : "Add a path"}
+            </Link>
           )}
-          {otherPaths.length ? (
-            <ul className="mt-4 grid gap-2">
-              {otherPaths.map((e, i) => (
-                <li key={i} className="flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-sm">
-                  <CornerDownRight className="size-4 shrink-0 text-muted" />
-                  <span className="truncate">{nameOf.get(e.from) ?? "?"}</span>
-                  <ArrowRight className="size-3.5 shrink-0 text-muted" />
-                  <span className="truncate">{nameOf.get(e.to) ?? "?"}</span>
-                  {e.trigger && <Badge className="ml-auto">{e.trigger.replace("ON_", "").toLowerCase()}</Badge>}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-4 text-sm text-muted">This flow is a straight line — no branches.</p>
-          )}
-        </Card>
+        </nav>
+        <nav className="inline-flex rounded-xl border border-border bg-surface p-0.5" aria-label="Period">
+          {PERIODS.map((d) => (
+            <Link
+              key={d}
+              href={href({ days: String(d) })}
+              aria-current={d === days ? "true" : undefined}
+              className={cn("rounded-[10px] px-2.5 py-1 text-xs font-medium", d === days ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}
+            >
+              {d}d
+            </Link>
+          ))}
+        </nav>
+      </div>
 
-        <Card className="relative overflow-hidden p-5">
+      {a.hasData ? (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Kpi label="Conversion" value={fmtPct(a.funnel?.conversion)} extra={<Delta value={a.change} />} hint={`vs the ${days} days before`} />
+          <Kpi label="Started" value={fmtNum(first?.users, true)} hint={`people at ${a.steps.find((s) => s.id === first?.key)?.name ?? "the first step"}`} />
+          <Kpi
+            label="Most people leave at"
+            value={a.biggestDrop?.name ?? "–"}
+            extra={a.biggestDrop ? <span className="text-xs font-medium text-danger">{fmtPct(a.biggestDrop.drop)} leave</span> : null}
+            small
+          />
+          <Kpi label="Period" value={`${fmtDay(a.from)} – ${fmtDay(a.to)}`} hint="ends on the latest day with numbers" small />
+        </div>
+      ) : (
+        <Card className="relative mb-6 overflow-hidden p-6">
           <div className="pointer-events-none absolute -right-16 -top-16 size-48 rounded-full bg-accent/15 blur-2xl" />
           <span className="flex size-10 items-center justify-center rounded-xl bg-accent-soft text-accent">
             <BarChart3 className="size-5" />
           </span>
-          <h2 className="mt-3 font-semibold">See where users drop off</h2>
-          <p className="mt-1 text-sm text-muted">
-            Connect your analytics and Loupe will show conversion between each of these screens — and which design changes moved the needle.
+          <h2 className="mt-3 font-semibold">Put numbers on this flow</h2>
+          <p className="mt-1 max-w-xl text-sm text-muted">
+            Upload a CSV, or pick a Tableau view, with users per step (and per day and platform if you have them). Loupe matches the steps to these screens
+            and shows where people leave.
           </p>
-          <ButtonLink href="/integrations" variant="secondary" size="sm" className="mt-4">
-            View integrations
-          </ButtonLink>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {editor && (
+              <ButtonLink href={`/flows/${flow.id}/import`}>
+                <Upload className="size-4" /> Add numbers
+              </ButtonLink>
+            )}
+            {editor && (
+              <form action={addDemoAction}>
+                <SubmitButton variant="secondary" pendingText="Adding…">
+                  See it with sample data
+                </SubmitButton>
+              </form>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {/* The journey */}
+      <Card className="overflow-hidden">
+        <div className="flex items-center justify-between border-b border-border px-5 py-3">
+          <h2 className="text-sm font-semibold">{a.path ? a.path.name : "Main path"}</h2>
+          <Badge>
+            {a.steps.length} of {flow.screens} screens
+          </Badge>
+        </div>
+        <ol className="flex gap-3 overflow-x-auto p-5" aria-label="Screens in order">
+          {a.steps.map((step, i) => {
+            const f = a.funnel?.steps[i];
+            const worst = a.biggestDrop?.key === step.id;
+            const threads = data.stepThreads[step.id] ?? 0;
+            return (
+              <li key={step.id} className="flex shrink-0 items-center gap-3">
+                <Link href={`/flows/${flow.id}/steps/${step.id}`} className="group w-48">
+                  <div className="relative">
+                    <ScreenThumb
+                      name={step.name}
+                      src={step.thumbnailUrl}
+                      className={cn("h-72 w-48 transition group-hover:border-accent/50", worst && "border-danger/50 ring-4 ring-danger/10")}
+                    />
+                    {f?.leave != null && f.leave > 0 && (
+                      <span
+                        className={cn(
+                          "absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold shadow",
+                          worst ? "bg-danger text-white" : "bg-surface text-danger ring-1 ring-border",
+                        )}
+                      >
+                        {fmtPct(f.leave)} leave here
+                      </span>
+                    )}
+                    {threads > 0 && (
+                      <span className="absolute right-2 top-2 inline-flex items-center gap-0.5 rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-medium shadow ring-1 ring-border">
+                        <MessageSquare className="size-3" /> {threads}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[11px] font-semibold text-accent">{i + 1}</span>
+                    <span className="truncate text-sm font-medium group-hover:text-accent" title={step.name}>
+                      {step.name}
+                    </span>
+                  </div>
+                  {f && f.users !== null ? (
+                    <div className="mt-2">
+                      <div className="flex items-baseline justify-between text-xs">
+                        <span className="font-semibold tabular-nums">{fmtNum(f.users, true)}</span>
+                        <span className="tabular-nums text-muted">{fmtPct(f.pct)}</span>
+                      </div>
+                      <ShareBar pct={f.pct} className="mt-1" />
+                    </div>
+                  ) : (
+                    <div className="mt-2 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-[11px] italic text-muted">no numbers</div>
+                  )}
+                </Link>
+                {i < a.steps.length - 1 && <ArrowRight className="mb-16 size-5 shrink-0 text-muted" aria-hidden />}
+              </li>
+            );
+          })}
+        </ol>
+      </Card>
+
+      {a.hasData && (
+        <div className="mt-6 grid gap-6 xl:grid-cols-[1fr_380px]">
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Daily conversion</h2>
+              <nav className="flex gap-1" aria-label="Platform for the trend">
+                {["all", ...a.platforms].map((p) => (
+                  <Pill key={p} href={href({ platform: p === "all" ? undefined : p })} active={a.trendPlatform === p} small>
+                    {platformName(p)}
+                  </Pill>
+                ))}
+              </nav>
+            </div>
+            <p className="mt-0.5 text-xs text-muted">
+              First to last step with numbers. <span className="text-success">Green lines</span> are days an idea shipped.
+            </p>
+            <div className="mt-4">
+              <TrendChart points={a.trend} markers={a.markers} />
+            </div>
+          </Card>
+
+          <Card className="p-5">
+            <h2 className="text-sm font-semibold">By platform</h2>
+            <p className="mt-0.5 text-xs text-muted">Conversion per platform, and where one does clearly worse.</p>
+            <ul className="mt-4 grid gap-3">
+              {a.byPlatform.map((f) => (
+                <li key={f.platform}>
+                  <div className="flex items-baseline justify-between text-sm">
+                    <span className="font-medium">{platformName(f.platform)}</span>
+                    <span className="tabular-nums">{fmtPct(f.conversion)}</span>
+                  </div>
+                  <ShareBar pct={f.conversion} className="mt-1" />
+                </li>
+              ))}
+            </ul>
+            {a.outliers.length > 0 && (
+              <ul className="mt-4 grid gap-2">
+                {a.outliers.map((o) => (
+                  <li key={`${o.platform}|${o.key}`} className="flex items-start gap-2 rounded-lg bg-danger-soft/50 px-3 py-2 text-xs">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-danger" />
+                    <span>
+                      <b>{platformName(o.platform)}</b> loses {fmtPct(o.drop)} at <b>{nameOf.get(o.key) ?? "a step"}</b> vs {fmtPct(o.allDrop)} overall.
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {a.hasData && a.byPlatform.length > 1 && (
+        <Card className="mt-6 overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <caption className="px-5 pt-4 text-left text-sm font-semibold">Step by step, per platform</caption>
+            <thead>
+              <tr className="border-b border-border text-left text-xs text-muted">
+                <th className="px-5 py-2 font-medium">Step</th>
+                {[a.funnel!, ...a.byPlatform].map((f) => (
+                  <th key={f.platform} className="px-3 py-2 text-right font-medium">
+                    {platformName(f.platform)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {a.steps.map((s, i) => (
+                <tr key={s.id} className="border-b border-border last:border-0">
+                  <td className="px-5 py-2">
+                    <Link href={`/flows/${flow.id}/steps/${s.id}`} className="hover:text-accent">
+                      {s.name}
+                    </Link>
+                  </td>
+                  {[a.funnel!, ...a.byPlatform].map((f) => {
+                    const st = f.steps[i]!;
+                    const bad = outlierKeys.has(`${f.platform}|${s.id}`);
+                    return (
+                      <td key={f.platform} className={cn("px-3 py-2 text-right tabular-nums", bad && "bg-danger-soft/50")}>
+                        <div>{fmtNum(st.users)}</div>
+                        {st.leave != null && (
+                          <div className={cn("text-[11px]", bad ? "font-semibold text-danger" : "text-muted")}>−{fmtPct(st.leave)}</div>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Card className="p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <Lightbulb className="size-4 text-muted" /> Ideas on this flow
+          </h2>
+          {data.ideas.length ? (
+            <ul className="mt-3 grid gap-2">
+              {data.ideas.slice(0, 8).map((idea) => (
+                <li key={idea.id} className="flex items-start gap-2 text-sm">
+                  <Badge tone={STATUS_TONE[idea.status]} className="mt-0.5 shrink-0 capitalize">
+                    {idea.status}
+                  </Badge>
+                  <span className="min-w-0 flex-1">{idea.statement}</span>
+                  {idea.result?.change != null && <Delta value={idea.result.change} className="shrink-0" />}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-sm text-muted">Open a step to add an idea for it. Once shipped, Loupe measures before vs after.</p>
+          )}
+        </Card>
+
+        <Card className="p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <Database className="size-4 text-muted" /> Where the numbers come from
+          </h2>
+          {data.imports.length ? (
+            <ul className="mt-3 grid gap-2 text-sm">
+              {data.imports.slice(0, 5).map((imp) => (
+                <li key={imp.id} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <span className="min-w-0 truncate">
+                    <Badge className="mr-1.5">{imp.source === "tableau" ? "Tableau" : "CSV"}</Badge>
+                    {imp.sourceName ?? "Upload"}
+                  </span>
+                  <span className="text-xs text-muted">
+                    {imp.summary ? `${fmtDay(imp.summary.from)} – ${fmtDay(imp.summary.to)} · ` : ""}
+                    {imp.by ? `${imp.by}, ` : ""}
+                    {timeAgo(imp.appliedAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-sm text-muted">Nothing imported yet.</p>
+          )}
+        </Card>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_400px]">
+        <Comments comments={data.comments} targetType="flow" targetId={flow.id} back={back} userId={me.user.id} role={me.workspace.role} />
+
+        <Card className="p-5">
+          <h2 className="text-sm font-semibold">Branches in the prototype</h2>
+          <p className="mt-0.5 text-xs text-muted">Back buttons, side sheets and branches found in Figma.</p>
+          {flow.sideScreens.length > 0 && (
+            <div className="mt-4 flex gap-3 overflow-x-auto pb-1">
+              {flow.sideScreens.map((s) => (
+                <Link key={s.id} href={`/flows/${flow.id}/steps/${s.id}`} className="w-20 shrink-0">
+                  <ScreenThumb name={s.name} src={s.thumbnailUrl} className="h-32 w-20" />
+                  <span className="mt-1 block truncate text-xs" title={s.name}>
+                    {s.name}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          )}
+          {otherPaths.length ? (
+            <ul className="mt-4 grid gap-1.5">
+              {otherPaths.slice(0, 12).map((e, i) => (
+                <li key={i} className="flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-1.5 text-xs">
+                  <CornerDownRight className="size-3.5 shrink-0 text-muted" />
+                  <span className="truncate">{nameOf.get(e.from) ?? "?"}</span>
+                  <ArrowRight className="size-3 shrink-0 text-muted" />
+                  <span className="truncate">{nameOf.get(e.to) ?? "?"}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-sm text-muted">A straight line — no branches.</p>
+          )}
+          {editor && (
+            <ButtonLink href={`/flows/${flow.id}/paths`} variant="secondary" size="sm" className="mt-4">
+              <Plus className="size-3.5" /> Define a path
+            </ButtonLink>
+          )}
         </Card>
       </div>
     </>
+  );
+}
+
+function Pill({ href, active, children, title, small }: { href: string; active: boolean; children: React.ReactNode; title?: string; small?: boolean }) {
+  return (
+    <Link
+      href={href}
+      title={title}
+      aria-current={active ? "true" : undefined}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full border font-medium transition",
+        small ? "px-2 py-0.5 text-[11px]" : "px-3 py-1 text-xs",
+        active ? "border-accent bg-accent-soft text-accent" : "border-border text-muted hover:text-fg",
+      )}
+    >
+      {children}
+    </Link>
+  );
+}
+
+function Kpi({ label, value, extra, hint, small }: { label: string; value: string; extra?: React.ReactNode; hint?: string; small?: boolean }) {
+  return (
+    <Card className="p-4">
+      <div className="text-xs text-muted">{label}</div>
+      <div className={cn("mt-1 truncate font-semibold tracking-tight tabular-nums", small ? "text-base" : "text-2xl")} title={value}>
+        {value}
+      </div>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+        {extra}
+        {hint && <span>{hint}</span>}
+      </div>
+    </Card>
   );
 }

@@ -155,3 +155,31 @@ export function DeleteAccount() {
     </form>
   );
 }
+
+/** Read-only text with a copy button (invite links). */
+export function CopyField({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <input
+        readOnly
+        value={value}
+        onFocus={(e) => e.currentTarget.select()}
+        aria-label="Invite link"
+        className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2.5 font-mono text-[11px] text-muted outline-none"
+      />
+      <button
+        type="button"
+        onClick={async () => {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+          toast.success("Link copied.");
+          setTimeout(() => setCopied(false), 1500);
+        }}
+        className={buttonClass("secondary", "sm")}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}

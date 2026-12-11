@@ -2,8 +2,10 @@ import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { schema } from "@loupe/db";
 import { IntegrationError, type DesignAdapter } from "@loupe/connectors";
 import { getCredentials, type ServiceDeps } from "./integrations.js";
+import { UserFacingError } from "./errors.js";
 
-export class UserFacingError extends Error {}
+/** Sample files made by Loupe itself (no design tool behind them). */
+export const DEMO_FILE_PREFIX = "LoupeDemo";
 
 export interface AddSourceInput {
   orgId: string;
@@ -56,6 +58,7 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
     .where(and(eq(schema.designSources.id, sourceId), eq(schema.designSources.orgId, orgId)));
   if (!source) throw new UserFacingError("Design file not found");
   const src = source.s;
+  if (src.externalKey.startsWith(DEMO_FILE_PREFIX)) throw new UserFacingError("This is a sample file, so there's nothing to sync.");
 
   await db
     .update(schema.designSources)
@@ -114,7 +117,13 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
         for (const r of rows) idByExt.set(r.externalId, r.id);
       }
 
-      await tx.delete(schema.flows).where(eq(schema.flows.sourceId, src.id));
+      // Flows keep their id across syncs (matched by name), so numbers, paths and ideas stay attached.
+      const existing = await tx
+        .select({ id: schema.flows.id, name: schema.flows.name })
+        .from(schema.flows)
+        .where(eq(schema.flows.sourceId, src.id))
+        .orderBy(asc(schema.flows.name), asc(schema.flows.id));
+      const unused = [...existing];
       let flowCount = 0;
       for (const flow of snap.flows) {
         const start = idByExt.get(flow.startExternalId);
@@ -123,15 +132,17 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
         const edges = flow.edges
           .map((e) => ({ from: idByExt.get(e.from), to: idByExt.get(e.to), trigger: e.trigger }))
           .filter((e): e is { from: string; to: string; trigger: string | undefined } => !!e.from && !!e.to);
-        await tx.insert(schema.flows).values({
-          orgId,
-          sourceId: src.id,
-          name: flow.name,
-          startNodeId: start,
-          graph: { nodeIds, edges },
-        });
+        const values = { name: flow.name, startNodeId: start, graph: { nodeIds, edges } };
+        const i = unused.findIndex((f) => f.name === flow.name);
+        if (i >= 0) {
+          await tx.update(schema.flows).set(values).where(eq(schema.flows.id, unused[i]!.id));
+          unused.splice(i, 1);
+        } else {
+          await tx.insert(schema.flows).values({ orgId, sourceId: src.id, ...values });
+        }
         flowCount++;
       }
+      if (unused.length) await tx.delete(schema.flows).where(inArray(schema.flows.id, unused.map((f) => f.id)));
 
       await tx
         .update(schema.designSources)

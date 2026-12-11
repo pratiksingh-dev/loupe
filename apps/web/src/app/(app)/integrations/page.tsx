@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
-import { Check, ShieldCheck } from "lucide-react";
-import { api, getServerConfig, type Integration } from "@/lib/api";
-import { Badge, Card, PageHeader, buttonClass } from "@/components/ui";
-import { ConfirmSubmit } from "@/components/client";
+import { Check, ShieldCheck, Table2 } from "lucide-react";
+import { api, can, getMe, getServerConfig, type Integration } from "@/lib/api";
+import { Badge, Card, Field, Input, PageHeader, buttonClass } from "@/components/ui";
+import { ConfirmSubmit, SubmitButton } from "@/components/client";
+import { connectTableauAction } from "../product-actions";
 import { FigmaIcon } from "@/components/icons";
 import { disconnect } from "../actions";
 import { cn, timeAgo } from "@/lib/utils";
@@ -19,8 +20,10 @@ const SOON = [
 ];
 
 export default async function IntegrationsPage() {
-  const [{ integrations }, cfg] = await Promise.all([api<{ integrations: Integration[] }>("/v1/integrations"), getServerConfig()]);
+  const [{ integrations }, cfg, me] = await Promise.all([api<{ integrations: Integration[] }>("/v1/integrations"), getServerConfig(), getMe()]);
+  const admin = can(me.workspace.role, "admin");
   const figma = integrations.find((i) => i.adapterId === "figma");
+  const tableau = integrations.find((i) => i.adapterId === "tableau");
   const figmaConfigured = cfg.adapters.find((a) => a.id === "figma")?.configured;
 
   return (
@@ -54,7 +57,9 @@ export default async function IntegrationsPage() {
             </p>
           </div>
           <div className="flex gap-2">
-            {figma ? (
+            {!admin ? (
+              <span className="text-xs text-muted">Admins manage connections</span>
+            ) : figma ? (
               <>
                 <a href="/integrations/figma/connect" className={buttonClass("secondary", "sm")}>
                   Reconnect
@@ -74,6 +79,61 @@ export default async function IntegrationsPage() {
               </a>
             )}
           </div>
+        </div>
+      </Card>
+
+      <h2 id="tableau" className="mb-3 mt-10 text-sm font-semibold text-muted">Funnel numbers</h2>
+      <Card className="p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-[#1F457E]/10 text-[#1F457E] dark:text-[#7ea7e6]">
+            <Table2 className="size-6" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold">Tableau</h3>
+              {tableau && (
+                <Badge tone="success">
+                  <Check className="size-3" /> Connected
+                </Badge>
+              )}
+            </div>
+            <p className="mt-0.5 text-sm text-muted">
+              {tableau
+                ? `${tableau.displayName ?? "Tableau"} · connected ${timeAgo(tableau.createdAt)}. On a flow, choose Add numbers → Tableau view.`
+                : "Pull funnel numbers per step, day and platform from a Tableau view. Or upload a CSV from any tool — no connection needed."}
+            </p>
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">
+              <ShieldCheck className="size-3.5" /> Read-only: Loupe signs in, lists views and downloads view data. The token is stored encrypted.
+            </p>
+            {admin && (
+              <details className="mt-4" open={!tableau}>
+                <summary className="cursor-pointer text-sm font-medium text-accent">{tableau ? "Change connection" : "Connect with a personal access token"}</summary>
+                <form action={connectTableauAction} className="mt-3 grid max-w-2xl gap-3 sm:grid-cols-2">
+                  <Field label="Server URL" htmlFor="serverUrl" hint="e.g. https://prod-apsoutheast-a.online.tableau.com">
+                    <Input id="serverUrl" name="serverUrl" type="url" required placeholder="https://…online.tableau.com" />
+                  </Field>
+                  <Field label="Site" htmlFor="site" hint="The name after /site/ in Tableau links. Empty for Default.">
+                    <Input id="site" name="site" placeholder="mycompany" />
+                  </Field>
+                  <Field label="Token name" htmlFor="tokenName" hint="Tableau: your avatar → My Account Settings → Personal Access Tokens.">
+                    <Input id="tokenName" name="tokenName" required autoComplete="off" />
+                  </Field>
+                  <Field label="Token secret" htmlFor="tokenSecret">
+                    <Input id="tokenSecret" name="tokenSecret" type="password" required autoComplete="off" />
+                  </Field>
+                  <div className="sm:col-span-2">
+                    <SubmitButton pendingText="Testing…">Test and connect</SubmitButton>
+                  </div>
+                </form>
+              </details>
+            )}
+          </div>
+          {admin && tableau && (
+            <form action={disconnect}>
+              <input type="hidden" name="id" value={tableau.id} />
+              <ConfirmSubmit message="Disconnect Tableau? Numbers already imported stay." variant="ghost" size="sm" label="Disconnect" />
+            </form>
+          )}
         </div>
       </Card>
 

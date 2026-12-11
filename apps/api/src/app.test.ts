@@ -51,7 +51,7 @@ describe("api without database", () => {
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", db: "not_configured" });
     const cfg = (await app.inject({ method: "GET", url: "/v1/config" })).json();
     expect(cfg.auth.enabled).toBe(false);
-    expect(cfg.adapters.map((a: { id: string }) => a.id)).toEqual(["figma", "amplitude"]);
+    expect(cfg.adapters.map((a: { id: string }) => a.id)).toEqual(["figma", "amplitude", "tableau"]);
   });
 });
 
@@ -164,6 +164,74 @@ describe("api with database", () => {
     // Owner can delete their file.
     expect((await app.inject({ method: "DELETE", url: `/v1/design-sources/${srcId}`, headers: as(ada.cookie) })).statusCode).toBe(200);
     expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows).toEqual([]);
+  });
+
+  it("adds sample data, serves numbers, and imports a CSV onto a flow", async () => {
+    const ada = await signUp("ada@test.dev");
+    expect((await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) })).statusCode).toBe(200);
+    const metrics = (await app.inject({ method: "GET", url: "/v1/flows/metrics", headers: as(ada.cookie) })).json().metrics;
+    expect(Object.keys(metrics)).toHaveLength(2);
+    const flows = (await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows;
+    const loan = flows.find((f: { name: string }) => f.name === "Loan application");
+    const res = await app.inject({ method: "GET", url: `/v1/flows/${loan.id}/analytics?days=14`, headers: as(ada.cookie) });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.analytics).toMatchObject({ hasData: true, days: 14, platforms: ["android", "ios", "web"] });
+    expect(body.ideas.length).toBe(3);
+    expect(body.comments.length).toBe(1);
+
+    const step = body.analytics.steps[2];
+    const stepRes = (await app.inject({ method: "GET", url: `/v1/flows/${loan.id}/steps/${step.id}`, headers: as(ada.cookie) })).json();
+    expect(stepRes.step.step.name).toBe("Verify OTP");
+    expect(stepRes.step.screens.map((s: { label: string | null }) => s.label)).toEqual([null, "Wrong code"]);
+
+    const csv = "Day,Step,Users\n2026-12-01,Welcome,10\n2026-12-01,Phone number,5\n";
+    const started = await app.inject({ method: "POST", url: `/v1/flows/${loan.id}/imports`, headers: as(ada.cookie), payload: { source: "csv", csv, fileName: "a.csv" } });
+    expect(started.statusCode).toBe(200);
+    const importId = started.json().import.id;
+    const preview = (await app.inject({ method: "GET", url: `/v1/imports/${importId}`, headers: as(ada.cookie) })).json().preview;
+    expect(preview.labels.map((l: { nodeId: string | null }) => !!l.nodeId)).toEqual([true, true]);
+    const applied = await app.inject({ method: "POST", url: `/v1/imports/${importId}/apply`, headers: as(ada.cookie), payload: preview.settings });
+    expect(applied.json().summary).toMatchObject({ days: 1, saved: 2 });
+
+    const activity = (await app.inject({ method: "GET", url: "/v1/activity", headers: as(ada.cookie) })).json().activity;
+    expect(activity[0].summary).toContain("added numbers to Loan application");
+  });
+
+  it("invites a viewer who can comment but not change anything, and shows presence", async () => {
+    const ada = await signUp("ada@test.dev");
+    await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) });
+    const flows = (await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows;
+    const invite = (await app.inject({ method: "POST", url: "/v1/team/invites", headers: as(ada.cookie), payload: { role: "viewer" } })).json().invite;
+    expect((await app.inject({ method: "GET", url: `/v1/invites/${invite.token}` })).json().invite).toMatchObject({ role: "viewer" });
+
+    const bob = await signUp("bob@test.dev", "Bob Builder");
+    expect((await app.inject({ method: "POST", url: `/v1/invites/${invite.token}/accept`, headers: as(bob.cookie) })).statusCode).toBe(200);
+    const me = (await app.inject({ method: "GET", url: "/v1/me", headers: as(bob.cookie) })).json();
+    expect(me.workspace).toMatchObject({ name: "Ada's workspace", role: "viewer" });
+    expect(me.workspaces).toHaveLength(2);
+
+    expect((await app.inject({ method: "POST", url: "/v1/demo", headers: as(bob.cookie) })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: "/v1/team/invites", headers: as(bob.cookie), payload: { role: "admin" } })).statusCode).toBe(403);
+    const comment = await app.inject({
+      method: "POST",
+      url: "/v1/comments",
+      headers: as(bob.cookie),
+      payload: { targetType: "flow", targetId: flows[0].id, body: "@Ada why the iOS drop?", link: `/flows/${flows[0].id}` },
+    });
+    expect(comment.statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: as(ada.cookie) })).json().unread).toBe(1);
+
+    const where = `/flows/${flows[0].id}`;
+    const before = (await app.inject({ method: "GET", url: `/v1/live?where=${encodeURIComponent(where)}`, headers: as(ada.cookie) })).json();
+    const live = (await app.inject({ method: "GET", url: `/v1/live?where=${encodeURIComponent(where)}`, headers: as(bob.cookie) })).json();
+    expect(live.here.map((h: { name: string }) => h.name)).toEqual(["Ada Lovelace"]);
+    expect(live.version).toBeGreaterThanOrEqual(before.version);
+
+    // Ada makes Bob an editor; Bob leaves.
+    expect((await app.inject({ method: "PATCH", url: `/v1/team/members/${me.user.id}`, headers: as(ada.cookie), payload: { role: "editor" } })).statusCode).toBe(200);
+    expect((await app.inject({ method: "DELETE", url: `/v1/team/members/${me.user.id}`, headers: as(bob.cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: as(bob.cookie) })).json().workspace.name).toBe("Bob's workspace");
   });
 
   it("rejects forged OAuth state", async () => {

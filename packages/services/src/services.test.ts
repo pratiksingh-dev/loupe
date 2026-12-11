@@ -76,7 +76,9 @@ describe("crypto", () => {
     const s = signState({ org: "o1" }, SECRET);
     expect(verifyState(s, SECRET)).toMatchObject({ org: "o1" });
     expect(verifyState(s, "wrong-secret-16-chars!")).toBeNull();
-    expect(verifyState(s.replace(/.$/, s.endsWith("A") ? "B" : "A"), SECRET)).toBeNull();
+    // Change the signature's first character: the last one can carry only padding bits.
+    const [body, sig] = s.split(".") as [string, string];
+    expect(verifyState(`${body}.${sig[0] === "A" ? "B" : "A"}${sig.slice(1)}`, SECRET)).toBeNull();
     expect(verifyState(signState({}, SECRET, -1), SECRET)).toBeNull();
   });
 });
@@ -184,6 +186,7 @@ describe("services against Postgres", () => {
 
     const view2 = await getDesignSource(deps, src.id, ws.orgId);
     expect(view2?.flows[0]?.steps.map((s) => s.name)).toEqual(["Cart", "Shipping address", "Payment"]);
+    expect(view2?.flows[0]?.id).toBe(view?.flows[0]?.id); // flows keep their id, so numbers stay attached
     const nodes = await db.select().from(schema.designNodes).where(eq(schema.designNodes.sourceId, src.id));
     expect(nodes).toHaveLength(3);
     expect(new Set(nodes.map((n) => n.version))).toEqual(new Set(["101"]));
