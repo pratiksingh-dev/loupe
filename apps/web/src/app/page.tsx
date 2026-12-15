@@ -157,9 +157,17 @@ export default async function Landing({ searchParams }: { searchParams: Promise<
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 text-sm text-muted">
           <Logo className="text-fg" />
           <span>© {new Date().getFullYear()} Loupe</span>
-          <Link href="/login" className="hover:text-fg">
-            Sign in
-          </Link>
+          <nav className="flex gap-5">
+            <Link href="/privacy" className="hover:text-fg">
+              Privacy
+            </Link>
+            <Link href="/terms" className="hover:text-fg">
+              Terms
+            </Link>
+            <Link href="/login" className="hover:text-fg">
+              Sign in
+            </Link>
+          </nav>
         </div>
       </footer>
     </div>
