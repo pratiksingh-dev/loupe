@@ -22,6 +22,7 @@ const SOON = [
 export default async function IntegrationsPage() {
   const [{ integrations }, cfg, me] = await Promise.all([api<{ integrations: Integration[] }>("/v1/integrations"), getServerConfig(), getMe()]);
   const admin = can(me.workspace.role, "admin");
+  const editor = can(me.workspace.role, "editor");
   const figma = integrations.find((i) => i.adapterId === "figma");
   const tableau = integrations.find((i) => i.adapterId === "tableau");
   const figmaConfigured = cfg.adapters.find((a) => a.id === "figma")?.configured;
@@ -57,17 +58,19 @@ export default async function IntegrationsPage() {
             </p>
           </div>
           <div className="flex gap-2">
-            {!admin ? (
-              <span className="text-xs text-muted">Admins manage connections</span>
+            {!editor ? (
+              <span className="text-xs text-muted">Ask an editor to connect Figma</span>
             ) : figma ? (
               <>
                 <a href="/integrations/figma/connect" className={buttonClass("secondary", "sm")}>
                   Reconnect
                 </a>
-                <form action={disconnect}>
-                  <input type="hidden" name="id" value={figma.id} />
-                  <ConfirmSubmit message="Disconnect Figma? Imported files stay, but they can't re-sync until you reconnect." variant="ghost" size="sm" label="Disconnect" />
-                </form>
+                {admin && (
+                  <form action={disconnect}>
+                    <input type="hidden" name="id" value={figma.id} />
+                    <ConfirmSubmit message="Disconnect Figma? Imported files stay, but they can't re-sync until you reconnect." variant="ghost" size="sm" label="Disconnect" />
+                  </form>
+                )}
               </>
             ) : (
               <a

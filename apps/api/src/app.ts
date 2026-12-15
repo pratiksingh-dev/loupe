@@ -234,7 +234,7 @@ export async function buildApp(deps: AppDeps = {}) {
 
     /** Begin integration OAuth: returns the vendor consent URL with a signed, expiring state. */
     r.post("/v1/oauth/:adapterId/start", async (req) => {
-      need(req, "admin");
+      need(req, "editor"); // anyone who can import files can connect their own account
       const { adapterId } = req.params as { adapterId: string };
       const adapter = registry.get<AnyAdapter>(adapterId);
       const oauth = "oauth" in adapter ? adapter.oauth : undefined;
