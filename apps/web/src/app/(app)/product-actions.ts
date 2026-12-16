@@ -133,16 +133,50 @@ export async function applyImportAction(formData: FormData) {
   const mapping = JSON.parse(str(formData, "mapping")) as ColumnMapping;
   const dateFormat = (str(formData, "dateFormat") || "auto") as DateFormat;
   const labels = JSON.parse(str(formData, "labels")) as string[];
+  const skipTabs = formData.has("skipTabs") ? (JSON.parse(str(formData, "skipTabs")) as string[]) : undefined;
   const labelMap = Object.fromEntries(labels.map((l, i) => [l, str(formData, `label-${i}`) || null]));
+  const autoSync = formData.has("sheet") ? str(formData, "autoSync") === "1" : undefined;
   await run(
-    `/flows/${flowId}/import/${importId}${q({ mapping: JSON.stringify(mapping), dateFormat })}`,
+    `/flows/${flowId}/import/${importId}${q({ mapping: JSON.stringify(mapping), dateFormat, ...(skipTabs ? { skipTabs: JSON.stringify(skipTabs) } : {}) })}`,
     () =>
       api<{ summary: { days: number; unmatched: string[] } }>(`/v1/imports/${importId}/apply`, {
         method: "POST",
-        body: JSON.stringify({ mapping, dateFormat, labelMap }),
+        body: JSON.stringify({ mapping, dateFormat, labelMap, skipTabs, autoSync }),
       }),
-    (r) => `Saved ${r.summary.days} day${r.summary.days === 1 ? "" : "s"} of numbers${r.summary.unmatched.length ? ` (${r.summary.unmatched.length} steps skipped)` : ""}.`,
+    (r) => `Saved ${r.summary.days} ${r.summary.days === 1 ? "period" : "periods"} of numbers${r.summary.unmatched.length ? ` (${r.summary.unmatched.length} steps skipped)` : ""}.`,
     () => `/flows/${flowId}`,
+  );
+}
+
+export async function importSheetAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const link = str(formData, "link");
+  const back = `/flows/${flowId}/import?source=sheets`;
+  if (!link) redirect(withParam(back, { error: "Paste the link of your Google Sheet." }));
+  await run(
+    back,
+    () => api<{ import: { id: string } }>(`/v1/flows/${flowId}/imports`, { method: "POST", body: JSON.stringify({ source: "sheets", link }) }),
+    "Sheet read. Check the columns and tabs.",
+    (r) => `/flows/${flowId}/import/${r.import.id}`,
+  );
+}
+
+export async function syncSheetAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  await run(
+    safeBack(str(formData, "back"), `/flows/${flowId}`),
+    () => api<{ summary: { days: number; tabs?: string[] } }>(`/v1/imports/${str(formData, "importId")}/sync`, { method: "POST" }),
+    (r) => `Synced from Google Sheets${r.summary.tabs ? `: ${r.summary.tabs.length} tabs` : ""}.`,
+  );
+}
+
+export async function setAutoSyncAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const on = str(formData, "autoSync") === "1";
+  await run(
+    safeBack(str(formData, "back"), `/flows/${flowId}`),
+    () => post(`/v1/imports/${str(formData, "importId")}`, { autoSync: on }, "PATCH"),
+    on ? "This sheet now syncs every few hours." : "Automatic sync is off.",
   );
 }
 
@@ -195,11 +229,11 @@ export async function addStepScreenAction(formData: FormData) {
     `/flows/${flowId}/steps/${nodeId}`,
     () =>
       post(`/v1/flows/${flowId}/steps/${nodeId}/screens`, {
-        screenNodeId: str(formData, "screenNodeId"),
+        screenNodeId: str(formData, "screenNodeId") || null,
         platform: str(formData, "platform") || "all",
-        label: str(formData, "label") || null,
+        label: [str(formData, "kind"), str(formData, "label")].filter(Boolean).join(" · ") || null,
       }),
-    "Screen added to this step.",
+    "Added to this step.",
   );
 }
 
@@ -302,4 +336,130 @@ export async function deleteCommentAction(formData: FormData) {
 
 export async function markReadAction() {
   await run("/activity", () => post("/v1/notifications/read"), "All caught up.");
+}
+
+/* ---------------- building flows ---------------- */
+
+/** One step name per line, in funnel order. */
+const stepLines = (text: string) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => ({ name: l }));
+
+export async function createFlowAction(formData: FormData) {
+  const from = str(formData, "from");
+  if (from) {
+    await run(
+      "/flows",
+      () => api<{ flow: { id: string } }>(`/v1/flows/${from}/copy`, { method: "POST" }),
+      "Editable copy made. Change anything you like.",
+      (r) => `/flows/${r.flow.id}/edit`,
+    );
+  }
+  await run(
+    "/flows?new=1",
+    () =>
+      api<{ flow: { id: string } }>("/v1/flows", {
+        method: "POST",
+        body: JSON.stringify({ name: str(formData, "name"), area: str(formData, "area") || null, steps: stepLines(str(formData, "steps")) }),
+      }),
+    "Flow created. Add Figma screens, states and personas.",
+    (r) => `/flows/${r.flow.id}/edit`,
+  );
+}
+
+export async function copyFlowAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  await run(
+    `/flows/${flowId}`,
+    () => api<{ flow: { id: string } }>(`/v1/flows/${flowId}/copy`, { method: "POST" }),
+    "Editable copy made. Its numbers came along.",
+    (r) => `/flows/${r.flow.id}/edit`,
+  );
+}
+
+export async function updateFlowAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  await run(
+    safeBack(str(formData, "back"), `/flows/${flowId}/edit`),
+    () => post(`/v1/flows/${flowId}`, { name: str(formData, "name") || undefined, area: str(formData, "area") || null }, "PATCH"),
+    "Flow saved.",
+  );
+}
+
+export async function deleteFlowAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  await run(`/flows/${flowId}/edit`, () => post(`/v1/flows/${flowId}`, undefined, "DELETE"), "Flow deleted.", () => "/flows");
+}
+
+export async function addFlowStepAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const place = str(formData, "place"); // "end" | "after:<id>" | "start" | "branch:<id>"
+  const body: Record<string, unknown> = { name: str(formData, "name"), figmaNodeId: str(formData, "figmaNodeId") || null };
+  if (place === "start") body.after = null;
+  else if (place.startsWith("after:")) body.after = place.slice(6);
+  else if (place.startsWith("branch:")) body.branchFrom = place.slice(7);
+  await run(`/flows/${flowId}/edit`, () => post(`/v1/flows/${flowId}/steps`, body), "Step added.");
+}
+
+export async function updateFlowStepAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const nodeId = str(formData, "nodeId");
+  const body: Record<string, unknown> = {};
+  if (formData.has("name")) body.name = str(formData, "name");
+  if (formData.has("figmaNodeId")) body.figmaNodeId = str(formData, "figmaNodeId") || null;
+  await run(
+    safeBack(str(formData, "back"), `/flows/${flowId}/edit`),
+    () => post(`/v1/flows/${flowId}/steps/${nodeId}`, body, "PATCH"),
+    body.figmaNodeId === null ? "Screen removed from the step." : "Step saved.",
+  );
+}
+
+export async function moveFlowStepAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const to = str(formData, "to");
+  await run(
+    `/flows/${flowId}/edit`,
+    () => post(`/v1/flows/${flowId}/steps/${str(formData, "nodeId")}/move`, { to: to.startsWith("branch:") ? { branchFrom: to.slice(7) } : to }),
+    "Step moved.",
+  );
+}
+
+export async function removeFlowStepAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  await run(`/flows/${flowId}/edit`, () => post(`/v1/flows/${flowId}/steps/${str(formData, "nodeId")}`, undefined, "DELETE"), "Step removed.");
+}
+
+/* ---------------- A/B tests ---------------- */
+
+function experimentBody(formData: FormData) {
+  const keys = formData.getAll("variantKey").map(String);
+  const names = formData.getAll("variantName").map(String);
+  const screens = formData.getAll("variantScreen").map(String);
+  return {
+    name: str(formData, "name"),
+    hypothesis: str(formData, "hypothesis") || null,
+    startedAt: str(formData, "startedAt"),
+    endedAt: str(formData, "endedAt") || null,
+    status: (str(formData, "status") || undefined) as "running" | "ended" | undefined,
+    variants: keys
+      .map((key, i) => ({ key: key.trim(), name: names[i]?.trim() || null, nodeId: screens[i] || null }))
+      .filter((v) => v.key),
+  };
+}
+
+export async function createExperimentAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const nodeId = str(formData, "nodeId");
+  await run(`/flows/${flowId}/steps/${nodeId}`, () => post(`/v1/flows/${flowId}/steps/${nodeId}/experiments`, experimentBody(formData)), "A/B test added.");
+}
+
+export async function updateExperimentAction(formData: FormData) {
+  await run(safeBack(str(formData, "back"), "/flows"), () => post(`/v1/experiments/${str(formData, "id")}`, experimentBody(formData), "PATCH"), "A/B test saved.");
+}
+
+export async function deleteExperimentAction(formData: FormData) {
+  await run(safeBack(str(formData, "back"), "/flows"), () => post(`/v1/experiments/${str(formData, "id")}`, undefined, "DELETE"), "A/B test removed.");
 }

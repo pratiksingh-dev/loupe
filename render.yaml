@@ -48,6 +48,10 @@ services:
         sync: false # optional: enables "Continue with Google"
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      - key: GOOGLE_SHEETS_CLIENT_ID
+        sync: false # optional: read private Google Sheets (link-shared sheets need nothing)
+      - key: GOOGLE_SHEETS_CLIENT_SECRET
+        sync: false
       - key: SIGNUP_ALLOWLIST
         sync: false # optional: comma-separated emails / @domains; empty = anyone can sign up
       - key: BREVO_API_KEY

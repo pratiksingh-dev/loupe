@@ -52,6 +52,7 @@ describe("column mapping", () => {
       date: "Day",
       platform: "Platform",
       segment: null,
+      variant: null,
     });
   });
 
@@ -63,6 +64,7 @@ describe("column mapping", () => {
       date: "Date",
       platform: null,
       segment: "Employment type",
+      variant: null,
     });
   });
 

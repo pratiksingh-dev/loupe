@@ -6,6 +6,22 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   acceptInvite,
+  addStep,
+  copyFlow,
+  createExperiment,
+  createFlow,
+  deleteExperiment,
+  deleteFlow,
+  listExperiments,
+  listFigmaScreens,
+  moveStep,
+  NEW_STEP,
+  removeStep,
+  setSheetAutoSync,
+  syncSheet,
+  updateExperiment,
+  updateFlow,
+  updateStep,
   addComment,
   addNote,
   addStepScreen,
@@ -80,9 +96,11 @@ const ColumnMappingIn: z.ZodType<ColumnMapping> = z.union([
     format: z.literal("long"),
     step: z.string(),
     value: z.string(),
+    platformColumns: z.array(z.string()).max(20).nullish(),
     date: z.string().nullish(),
     platform: z.string().nullish(),
     segment: z.string().nullish(),
+    variant: z.string().nullish(),
   }),
   z.object({
     format: z.literal("wide"),
@@ -90,6 +108,7 @@ const ColumnMappingIn: z.ZodType<ColumnMapping> = z.union([
     date: z.string().nullish(),
     platform: z.string().nullish(),
     segment: z.string().nullish(),
+    variant: z.string().nullish(),
   }),
 ]);
 const DateFormatIn = z.enum(["auto", "dmy", "mdy"]);
@@ -218,11 +237,12 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     const q = z
       .object({ days: z.coerce.number().int().min(1).max(365).default(30), path: uuid.optional(), platform: z.string().max(30).optional() })
       .parse(req.query);
-    const [analytics, imports, ideas, comments] = await Promise.all([
+    const [analytics, imports, ideas, comments, experiments] = await Promise.all([
       flowAnalytics(db(), orgId(req), flow, { days: q.days, pathId: q.path, platform: q.platform }),
       listImports(db(), orgId(req), flow.id),
       listIdeas(db(), orgId(req), { flowId: flow.id }),
       listComments(db(), orgId(req), "flow", flow.id),
+      listExperiments(db(), orgId(req), flow),
     ]);
     const surfaceIds = analytics.steps.map((s) => s.surfaceId).filter((x): x is string => !!x);
     const threads = await openThreadCounts(db(), orgId(req), surfaceIds);
@@ -231,6 +251,7 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
       imports,
       ideas,
       comments,
+      experiments,
       stepThreads: Object.fromEntries(analytics.steps.map((s) => [s.id, s.surfaceId ? (threads.get(s.surfaceId) ?? 0) : 0])),
     };
   });
@@ -252,11 +273,12 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
         ])
       : [[], [], []];
     return {
-      flow: { id: flow.id, name: flow.name, source: flow.source, mainPath: flow.mainPath },
+      flow: { id: flow.id, name: flow.name, source: flow.source, mainPath: flow.mainPath, built: flow.built },
       step,
       notes,
       ideas,
       comments,
+      experiments: await listExperiments(db(), orgId(req), flow, nodeId),
     };
   });
 
@@ -268,6 +290,7 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
       .discriminatedUnion("source", [
         z.object({ source: z.literal("csv"), csv: z.string().min(1), fileName: z.string().max(200).optional() }),
         z.object({ source: z.literal("tableau"), viewId: z.string().min(1).max(200), viewName: z.string().max(300).optional() }),
+        z.object({ source: z.literal("sheets"), link: z.string().trim().min(1).max(2000) }),
       ])
       .parse(req.body);
     void pruneStaleImports(db()).catch(() => {});
@@ -277,7 +300,17 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
   r.get("/v1/imports/:id", async (req) => {
     need(req, "editor");
     const { id } = z.object({ id: uuid }).parse(req.params);
-    const q = z.object({ mapping: z.string().max(20_000).optional(), dateFormat: DateFormatIn.optional() }).parse(req.query);
+    const q = z
+      .object({ mapping: z.string().max(20_000).optional(), dateFormat: DateFormatIn.optional(), skipTabs: z.string().max(20_000).optional() })
+      .parse(req.query);
+    let skipTabs: string[] | undefined;
+    if (q.skipTabs !== undefined) {
+      try {
+        skipTabs = z.array(z.string().max(200)).max(500).parse(JSON.parse(q.skipTabs));
+      } catch {
+        throw new HttpError(400, "Invalid tab list");
+      }
+    }
     let mapping: ColumnMapping | undefined;
     if (q.mapping) {
       try {
@@ -286,16 +319,22 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
         throw new HttpError(400, "Invalid column mapping");
       }
     }
-    return { preview: await previewImport(db(), orgId(req), id, { mapping, dateFormat: q.dateFormat }) };
+    return { preview: await previewImport(db(), orgId(req), id, { mapping, dateFormat: q.dateFormat, skipTabs }) };
   });
 
   r.post("/v1/imports/:id/apply", async (req) => {
     need(req, "editor");
     const { id } = z.object({ id: uuid }).parse(req.params);
-    const settings = z
-      .object({ mapping: ColumnMappingIn, dateFormat: DateFormatIn, labelMap: z.record(z.string(), uuid.nullable()) })
+    const { autoSync, ...settings } = z
+      .object({
+        mapping: ColumnMappingIn,
+        dateFormat: DateFormatIn,
+        labelMap: z.record(z.string(), z.union([uuid, z.literal(NEW_STEP)]).nullable()),
+        skipTabs: z.array(z.string().max(200)).max(500).optional(),
+        autoSync: z.boolean().optional(),
+      })
       .parse(req.body);
-    const res = await applyImport(services(), ws(req), userId(req), id, settings);
+    const res = await applyImport(services(), ws(req), userId(req), id, settings, { autoSync });
     const flow = await getFlow(db(), orgId(req), res.flowId);
     await log(req, `added numbers to ${flow?.name ?? "a flow"} (${res.summary.days} days)`, `/flows/${res.flowId}`);
     return res;
@@ -307,6 +346,130 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     const res = await syncTableau(services(), ws(req), userId(req), flow.id);
     await log(req, `synced ${flow.name} from Tableau`, `/flows/${flow.id}`);
     return res;
+  });
+
+  r.post("/v1/imports/:id/sync", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const res = await syncSheet(services(), ws(req), userId(req), id);
+    const flow = await getFlow(db(), orgId(req), res.flowId);
+    await log(req, `synced ${flow?.name ?? "a flow"} from ${res.sheetName ?? "Google Sheets"}`, `/flows/${res.flowId}`);
+    return res;
+  });
+
+  r.patch("/v1/imports/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { autoSync } = z.object({ autoSync: z.boolean() }).parse(req.body);
+    return setSheetAutoSync(db(), orgId(req), id, autoSync);
+  });
+
+  /* building flows */
+  const StepIn = z.object({ name: z.string().trim().min(1).max(120), figmaNodeId: uuid.nullish() });
+
+  r.get("/v1/figma-screens", async (req) => ({ screens: await listFigmaScreens(db(), orgId(req)) }));
+
+  r.post("/v1/flows", async (req) => {
+    need(req, "editor");
+    const body = z
+      .object({ name: z.string().trim().min(1).max(120), area: z.string().trim().max(80).nullish(), steps: z.array(StepIn).max(60) })
+      .parse(req.body);
+    const flow = await createFlow(db(), ws(req), userId(req), body);
+    await log(req, `created the flow ${body.name}`, `/flows/${flow.id}`);
+    return { flow };
+  });
+
+  r.patch("/v1/flows/:id", async (req) => {
+    need(req, "editor");
+    const flow = await loadFlow(req, (req.params as { id: string }).id);
+    const body = z.object({ name: z.string().trim().min(1).max(120).optional(), area: z.string().trim().max(80).nullish() }).parse(req.body);
+    await updateFlow(db(), orgId(req), flow.id, body);
+    return { ok: true };
+  });
+
+  r.delete("/v1/flows/:id", async (req) => {
+    need(req, "editor");
+    const flow = await loadFlow(req, (req.params as { id: string }).id);
+    const gone = await deleteFlow(db(), orgId(req), flow.id);
+    await log(req, `deleted the flow ${gone.name}`, "/flows");
+    return { ok: true };
+  });
+
+  r.post("/v1/flows/:id/copy", async (req) => {
+    need(req, "editor");
+    const flow = await loadFlow(req, (req.params as { id: string }).id);
+    const copy = await copyFlow(db(), ws(req), userId(req), flow.id);
+    await log(req, `made an editable copy of ${flow.name}`, `/flows/${copy.id}`);
+    return { flow: copy };
+  });
+
+  r.post("/v1/flows/:id/steps", async (req) => {
+    need(req, "editor");
+    const flow = await loadFlow(req, (req.params as { id: string }).id);
+    const body = StepIn.extend({ after: uuid.nullish(), branchFrom: uuid.nullish() }).parse(req.body);
+    const step = await addStep(db(), ws(req), userId(req), flow.id, { ...body, after: body.after === undefined ? undefined : body.after });
+    await log(req, `added the step ${body.name} to ${flow.name}`, `/flows/${flow.id}/edit`);
+    return { step };
+  });
+
+  r.patch("/v1/flows/:id/steps/:nodeId", async (req) => {
+    need(req, "editor");
+    const { id, nodeId } = z.object({ id: uuid, nodeId: uuid }).parse(req.params);
+    const flow = await loadFlow(req, id);
+    const body = z.object({ name: z.string().trim().min(1).max(120).optional(), figmaNodeId: uuid.nullish() }).parse(req.body);
+    await updateStep(db(), ws(req), flow.id, nodeId, body);
+    return { ok: true };
+  });
+
+  r.post("/v1/flows/:id/steps/:nodeId/move", async (req) => {
+    need(req, "editor");
+    const { id, nodeId } = z.object({ id: uuid, nodeId: uuid }).parse(req.params);
+    const flow = await loadFlow(req, id);
+    const { to } = z.object({ to: z.union([z.enum(["up", "down", "main"]), z.object({ branchFrom: uuid })]) }).parse(req.body);
+    await moveStep(db(), orgId(req), flow.id, nodeId, to);
+    return { ok: true };
+  });
+
+  r.delete("/v1/flows/:id/steps/:nodeId", async (req) => {
+    need(req, "editor");
+    const { id, nodeId } = z.object({ id: uuid, nodeId: uuid }).parse(req.params);
+    const flow = await loadFlow(req, id);
+    await removeStep(db(), orgId(req), flow.id, nodeId);
+    return { ok: true };
+  });
+
+  /* A/B tests */
+  const ExperimentIn = z.object({
+    name: z.string().trim().min(1).max(120),
+    hypothesis: z.string().trim().max(500).nullish(),
+    startedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    endedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+    status: z.enum(["running", "ended"]).optional(),
+    variants: z.array(z.object({ key: z.string().trim().min(1).max(80), name: z.string().trim().max(80).nullish(), nodeId: uuid.nullish() })).min(2).max(6),
+  });
+
+  r.post("/v1/flows/:id/steps/:nodeId/experiments", async (req) => {
+    need(req, "editor");
+    const { id, nodeId } = z.object({ id: uuid, nodeId: uuid }).parse(req.params);
+    const flow = await loadFlow(req, id);
+    const body = ExperimentIn.parse(req.body);
+    const exp = await createExperiment(db(), ws(req), userId(req), flow.id, nodeId, body);
+    await log(req, `started tracking the A/B test “${body.name}”`, `/flows/${flow.id}/steps/${nodeId}`);
+    return { experiment: exp };
+  });
+
+  r.patch("/v1/experiments/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    return updateExperiment(db(), orgId(req), id, ExperimentIn.parse(req.body));
+  });
+
+  r.delete("/v1/experiments/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const gone = await deleteExperiment(db(), orgId(req), id);
+    if (!gone) throw new HttpError(404, "Test not found");
+    return gone;
   });
 
   /* paths */
@@ -347,7 +510,7 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     const flow = await loadFlow(req, id);
     const step = flowOrder(flow).find((s) => s.id === nodeId);
     if (!step) throw new HttpError(404, "Step not found");
-    const body = z.object({ screenNodeId: uuid, platform: Platform.default("all"), label: z.string().trim().max(80).nullish() }).parse(req.body);
+    const body = z.object({ screenNodeId: uuid.nullish(), platform: Platform.default("all"), label: z.string().trim().max(80).nullish() }).parse(req.body);
     await addStepScreen(db(), ws(req), userId(req), nodeId, body);
     await log(req, `added a screen to ${step.name}`, `/flows/${flow.id}/steps/${nodeId}`);
     return { ok: true };

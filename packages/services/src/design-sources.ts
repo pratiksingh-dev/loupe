@@ -1,8 +1,9 @@
-import { and, asc, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { schema } from "@loupe/db";
 import { IntegrationError, type DesignAdapter } from "@loupe/connectors";
 import { getCredentials, type ServiceDeps } from "./integrations.js";
 import { UserFacingError } from "./errors.js";
+import { BOARD_KEY } from "./flows.js";
 
 /** Sample files made by Loupe itself (no design tool behind them). */
 export const DEMO_FILE_PREFIX = "LoupeDemo";
@@ -59,6 +60,7 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
   if (!source) throw new UserFacingError("Design file not found");
   const src = source.s;
   if (src.externalKey.startsWith(DEMO_FILE_PREFIX)) throw new UserFacingError("This is a sample file, so there's nothing to sync.");
+  if (src.externalKey === BOARD_KEY) throw new UserFacingError("Flows built in Loupe have nothing to sync.");
 
   await db
     .update(schema.designSources)
@@ -173,7 +175,7 @@ export async function listDesignSources(deps: Pick<ServiceDeps, "db">, orgId: st
   return deps.db
     .select()
     .from(schema.designSources)
-    .where(eq(schema.designSources.orgId, orgId))
+    .where(and(eq(schema.designSources.orgId, orgId), ne(schema.designSources.externalKey, BOARD_KEY)))
     .orderBy(desc(schema.designSources.createdAt));
 }
 

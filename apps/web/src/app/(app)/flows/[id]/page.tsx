@@ -6,7 +6,10 @@ import {
   ArrowLeft,
   ArrowRight,
   BarChart3,
+  Copy,
   CornerDownRight,
+  FlaskConical,
+  Pencil,
   Database,
   ExternalLink,
   Lightbulb,
@@ -22,6 +25,7 @@ import {
   can,
   getMe,
   type Comment,
+  type Experiment,
   type FlowAnalytics,
   type FlowDetail,
   type Idea,
@@ -30,14 +34,17 @@ import {
 import { Badge, ButtonLink, Card, ScreenThumb, buttonClass } from "@/components/ui";
 import { SubmitButton } from "@/components/client";
 import { Comments } from "@/components/comments";
-import { Delta, ShareBar, TrendChart, fmtDay, fmtNum, fmtPct, platformName } from "@/components/numbers";
+import { Delta, ShareBar, TrendChart, fmtDay, fmtMonth, fmtNum, fmtPct, platformName } from "@/components/numbers";
 import { resyncFile } from "../../actions";
-import { addDemoAction, syncTableauAction } from "../../product-actions";
+import { addDemoAction, copyFlowAction, setAutoSyncAction, syncSheetAction, syncTableauAction } from "../../product-actions";
 import { cn, timeAgo } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Flow" };
 
 const PERIODS = [7, 14, 30, 60, 90];
+/** Monthly data (a sheet with one tab per month): periods are whole months. */
+const MONTH_PERIODS = [30, 90, 180, 365];
+const SOURCE_LABEL = { csv: "CSV", tableau: "Tableau", sheets: "Google Sheets" } as const;
 const STATUS_TONE = { idea: "neutral", designing: "accent", shipped: "success" } as const;
 
 type Search = { days?: string; path?: string; platform?: string };
@@ -45,11 +52,18 @@ type Search = { days?: string; path?: string; platform?: string };
 export default async function FlowPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
   const { id } = await params;
   const sp = await searchParams;
-  const days = PERIODS.includes(Number(sp.days)) ? Number(sp.days) : 30;
+  const days = [...PERIODS, ...MONTH_PERIODS].includes(Number(sp.days)) ? Number(sp.days) : 30;
   const qs = new URLSearchParams({ days: String(days), ...(sp.path ? { path: sp.path } : {}), ...(sp.platform ? { platform: sp.platform } : {}) });
 
   let flow: FlowDetail;
-  let data: { analytics: FlowAnalytics; imports: ImportRecord[]; ideas: Idea[]; comments: Comment[]; stepThreads: Record<string, number> };
+  let data: {
+    analytics: FlowAnalytics;
+    imports: ImportRecord[];
+    ideas: Idea[];
+    comments: Comment[];
+    experiments: Experiment[];
+    stepThreads: Record<string, number>;
+  };
   try {
     [flow, data] = await Promise.all([
       api<{ flow: FlowDetail }>(`/v1/flows/${id}`).then((r) => r.flow),
@@ -73,6 +87,9 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
   const back = href({});
   const isDemo = flow.source.externalKey.startsWith("LoupeDemo");
   const hasTableau = data.imports.some((i) => i.source === "tableau");
+  const sheet = data.imports.find((i) => i.source === "sheets");
+  const monthly = a.granularity === "month";
+  const periodName = monthly ? `${a.months ?? 1} month${(a.months ?? 1) === 1 ? "" : "s"}` : `${days} days`;
   const outlierKeys = new Set(a.outliers.map((o) => `${o.platform}|${o.key}`));
   const first = a.funnel?.steps.find((s) => s.users !== null);
 
@@ -90,14 +107,38 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">{flow.name}</h1>
           <p className="mt-1 text-sm text-muted">
-            {flow.source.name} · {flow.screens} screens · synced {timeAgo(flow.source.lastSyncedAt)}
+            {flow.area ? `${flow.area} · ` : ""}
+            {flow.built ? `${flow.screens} steps · built in Loupe` : `${flow.source.name} · ${flow.screens} screens · synced ${timeAgo(flow.source.lastSyncedAt)}`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {editor && flow.built && (
+            <ButtonLink href={`/flows/${flow.id}/edit`} variant="secondary">
+              <Pencil className="size-4" /> Edit flow
+            </ButtonLink>
+          )}
+          {editor && !flow.built && (
+            <form action={copyFlowAction}>
+              <input type="hidden" name="flowId" value={flow.id} />
+              <SubmitButton variant="secondary" pendingText="Copying…">
+                <Copy className="size-4" /> Make editable copy
+              </SubmitButton>
+            </form>
+          )}
           {editor && (
             <ButtonLink href={`/flows/${flow.id}/import`} variant={a.hasData ? "secondary" : "primary"}>
               <Upload className="size-4" /> Add numbers
             </ButtonLink>
+          )}
+          {editor && sheet && (
+            <form action={syncSheetAction}>
+              <input type="hidden" name="flowId" value={flow.id} />
+              <input type="hidden" name="importId" value={sheet.id} />
+              <input type="hidden" name="back" value={back} />
+              <SubmitButton variant="secondary" pendingText="Syncing…">
+                <RefreshCw className="size-4" /> Sync sheet
+              </SubmitButton>
+            </form>
           )}
           {editor && hasTableau && (
             <form action={syncTableauAction}>
@@ -108,12 +149,12 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
               </SubmitButton>
             </form>
           )}
-          {!isDemo && (
+          {!isDemo && !flow.built && (
             <a href={`https://www.figma.com/design/${flow.source.externalKey}`} target="_blank" rel="noreferrer" className={buttonClass("secondary")}>
               <ExternalLink className="size-4" /> Figma
             </a>
           )}
-          {editor && !isDemo && (
+          {editor && !isDemo && !flow.built && (
             <form action={resyncFile}>
               <input type="hidden" name="id" value={flow.source.id} />
               <input type="hidden" name="back" value={`/flows/${flow.id}`} />
@@ -145,14 +186,14 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
           )}
         </nav>
         <nav className="inline-flex rounded-xl border border-border bg-surface p-0.5" aria-label="Period">
-          {PERIODS.map((d) => (
+          {(monthly ? MONTH_PERIODS : PERIODS).map((d) => (
             <Link
               key={d}
               href={href({ days: String(d) })}
               aria-current={d === days ? "true" : undefined}
               className={cn("rounded-[10px] px-2.5 py-1 text-xs font-medium", d === days ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}
             >
-              {d}d
+              {monthly ? `${Math.round(d / 30)} mo` : `${d}d`}
             </Link>
           ))}
         </nav>
@@ -160,7 +201,7 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
 
       {a.hasData ? (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Kpi label="Conversion" value={fmtPct(a.funnel?.conversion)} extra={<Delta value={a.change} />} hint={`vs the ${days} days before`} />
+          <Kpi label="Conversion" value={fmtPct(a.funnel?.conversion)} extra={<Delta value={a.change} />} hint={`vs the ${periodName} before`} />
           <Kpi label="Started" value={fmtNum(first?.users, true)} hint={`people at ${a.steps.find((s) => s.id === first?.key)?.name ?? "the first step"}`} />
           <Kpi
             label="Most people leave at"
@@ -168,7 +209,12 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
             extra={a.biggestDrop ? <span className="text-xs font-medium text-danger">{fmtPct(a.biggestDrop.drop)} leave</span> : null}
             small
           />
-          <Kpi label="Period" value={`${fmtDay(a.from)} – ${fmtDay(a.to)}`} hint="ends on the latest day with numbers" small />
+          <Kpi
+            label="Period"
+            value={monthly ? `${fmtMonth(a.from)} – ${fmtMonth(a.to)}` : `${fmtDay(a.from)} – ${fmtDay(a.to)}`}
+            hint={monthly ? "monthly numbers, ending on the latest month" : "ends on the latest day with numbers"}
+            small
+          />
         </div>
       ) : (
         <Card className="relative mb-6 overflow-hidden p-6">
@@ -178,8 +224,8 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
           </span>
           <h2 className="mt-3 font-semibold">Put numbers on this flow</h2>
           <p className="mt-1 max-w-xl text-sm text-muted">
-            Upload a CSV, or pick a Tableau view, with users per step (and per day and platform if you have them). Loupe matches the steps to these screens
-            and shows where people leave.
+            Connect a Google Sheet (one tab per month is fine), pick a Tableau view, or upload a CSV with users per step. Loupe matches each step to its row or
+            column and shows where people leave.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {editor && (
@@ -265,7 +311,7 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
         <div className="mt-6 grid gap-6 xl:grid-cols-[1fr_380px]">
           <Card className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">Daily conversion</h2>
+              <h2 className="text-sm font-semibold">{monthly ? "Monthly conversion" : "Daily conversion"}</h2>
               <nav className="flex gap-1" aria-label="Platform for the trend">
                 {["all", ...a.platforms].map((p) => (
                   <Pill key={p} href={href({ platform: p === "all" ? undefined : p })} active={a.trendPlatform === p} small>
@@ -278,7 +324,7 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
               First to last step with numbers. <span className="text-success">Green lines</span> are days an idea shipped.
             </p>
             <div className="mt-4">
-              <TrendChart points={a.trend} markers={a.markers} />
+              <TrendChart points={a.trend} markers={a.markers} monthly={monthly} />
             </div>
           </Card>
 
@@ -384,14 +430,42 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
               {data.imports.slice(0, 5).map((imp) => (
                 <li key={imp.id} className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <span className="min-w-0 truncate">
-                    <Badge className="mr-1.5">{imp.source === "tableau" ? "Tableau" : "CSV"}</Badge>
-                    {imp.sourceName ?? "Upload"}
+                    <Badge className="mr-1.5" tone={imp.source === "sheets" ? "success" : "neutral"}>
+                      {SOURCE_LABEL[imp.source]}
+                    </Badge>
+                    {imp.source === "sheets" && imp.sourceRef ? (
+                      <a href={`https://docs.google.com/spreadsheets/d/${imp.sourceRef}`} target="_blank" rel="noreferrer" className="hover:text-accent">
+                        {imp.sourceName ?? "Google Sheet"}
+                      </a>
+                    ) : (
+                      (imp.sourceName ?? "Upload")
+                    )}
                   </span>
                   <span className="text-xs text-muted">
+                    {imp.summary?.tabs ? `${imp.summary.tabs.length} tabs · ` : ""}
                     {imp.summary ? `${fmtDay(imp.summary.from)} – ${fmtDay(imp.summary.to)} · ` : ""}
                     {imp.by ? `${imp.by}, ` : ""}
+                    {imp.source === "sheets" ? "synced " : ""}
                     {timeAgo(imp.appliedAt)}
                   </span>
+                  {imp.source === "sheets" && imp.id === sheet?.id && (
+                    <div className="mt-1 flex w-full flex-wrap items-center gap-2 text-xs">
+                      {imp.lastSyncError ? (
+                        <span className="text-danger">Last sync failed: {imp.lastSyncError}</span>
+                      ) : (
+                        <span className="text-muted">{imp.autoSync ? "Syncs every few hours, new monthly tabs included." : "Syncs only when you press Sync sheet."}</span>
+                      )}
+                      {editor && (
+                        <form action={setAutoSyncAction}>
+                          <input type="hidden" name="flowId" value={flow.id} />
+                          <input type="hidden" name="importId" value={imp.id} />
+                          <input type="hidden" name="back" value={back} />
+                          <input type="hidden" name="autoSync" value={imp.autoSync ? "0" : "1"} />
+                          <button className="font-medium text-accent hover:underline">{imp.autoSync ? "Turn off auto-sync" : "Turn on auto-sync"}</button>
+                        </form>
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -401,12 +475,52 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
         </Card>
       </div>
 
+      {data.experiments.length > 0 && (
+        <Card className="mt-6 p-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold">
+            <FlaskConical className="size-4 text-muted" /> A/B tests
+          </h2>
+          <ul className="mt-3 grid gap-3 md:grid-cols-2">
+            {data.experiments.map((e) => (
+              <li key={e.id}>
+                <Link href={`/flows/${flow.id}/steps/${e.nodeId}#ab-tests`} className="block rounded-xl border border-border p-3 transition hover:border-accent/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium">{e.name}</span>
+                    <Badge tone={e.leader ? "success" : e.status === "running" ? "accent" : "neutral"}>
+                      {e.leader ? `${e.leader} is ahead` : e.status === "running" ? "Running" : "Ended"}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted">
+                    on {e.stepName}
+                    {e.nextName ? ` · reaching ${e.nextName}` : ""}
+                  </p>
+                  {e.hasData ? (
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                      {e.variants.map((v) => (
+                        <span key={v.key}>
+                          {v.name} <b className="tabular-nums">{fmtPct(v.rate)}</b>
+                          {v.lift != null && <Delta value={v.lift} className="ml-1" />}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-muted">No numbers yet: add a variant column to your data.</p>
+                  )}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
       <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_400px]">
         <Comments comments={data.comments} targetType="flow" targetId={flow.id} back={back} userId={me.user.id} role={me.workspace.role} />
 
         <Card className="p-5">
-          <h2 className="text-sm font-semibold">Branches in the prototype</h2>
-          <p className="mt-0.5 text-xs text-muted">Back buttons, side sheets and branches found in Figma.</p>
+          <h2 className="text-sm font-semibold">{flow.built ? "Side steps" : "Branches in the prototype"}</h2>
+          <p className="mt-0.5 text-xs text-muted">
+            {flow.built ? "Screens only some people see: a persona's own step, an error screen." : "Back buttons, side sheets and branches found in Figma."}
+          </p>
           {flow.sideScreens.length > 0 && (
             <div className="mt-4 flex gap-3 overflow-x-auto pb-1">
               {flow.sideScreens.map((s) => (

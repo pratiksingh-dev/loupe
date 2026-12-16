@@ -6,12 +6,13 @@
  * design node; its main mapping (label null) says which surface it is. Extra mappings with a
  * label are other states of the same step (an error state, a sheet).
  */
-import { and, asc, desc, eq, gte, inArray, isNull, lte, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, max, ne, sql } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
-import type { ReportAdapter } from "@loupe/connectors";
+import type { ReportAdapter, SheetAdapter, SheetWorkbookDTO } from "@loupe/connectors";
 import { UserFacingError } from "./errors.js";
 import { findActiveIntegration, getCredentials, type ServiceDeps } from "./integrations.js";
-import { computeMainPath, getFlow, type FlowDetail, type FlowStep } from "./flows.js";
+import { BOARD_KEY, createBoardNode, getFlow, mainPathOf, type FlowDetail, type FlowStep, type Graph } from "./flows.js";
+import { alias } from "drizzle-orm/pg-core";
 import type { Workspace } from "./workspace.js";
 import {
   PLATFORM_ORDER,
@@ -27,9 +28,15 @@ import {
   matchLabels,
   orderedLabels,
   parseCsv,
+  periodWindow,
+  isVariantSegment,
+  looksMonthly,
   round1,
+  TAB_COLUMN,
+  toCsv,
   totalsBetween,
   type ColumnMapping,
+  type Granularity,
   type DateFormat,
   type Funnel,
   type MetricRow,
@@ -100,6 +107,24 @@ export interface PathInfo {
 /** Every screen of a flow in reading order: the main path, then the side screens. */
 export const flowOrder = (flow: FlowDetail) => [...flow.mainPath, ...flow.sideScreens];
 
+/**
+ * Screens in the order a person meets them: each side screen (a persona's own step, an error
+ * screen) right after the screen it branches from. Paths are kept in this order.
+ */
+export function readingOrder(flow: Pick<FlowDetail, "mainPath" | "sideScreens" | "edges">): string[] {
+  const side = flow.sideScreens.map((s) => s.id);
+  const out: string[] = [];
+  const placed = new Set<string>();
+  const visit = (id: string) => {
+    out.push(id);
+    placed.add(id);
+    for (const c of side) if (!placed.has(c) && flow.edges.some((e) => e.from === id && e.to === c)) visit(c);
+  };
+  for (const m of flow.mainPath) if (!placed.has(m.id)) visit(m.id);
+  for (const s of side) if (!placed.has(s)) visit(s);
+  return out;
+}
+
 export async function listPaths(db: Db, orgId: string, flowId: string): Promise<PathInfo[]> {
   return db
     .select({
@@ -124,7 +149,7 @@ export interface PathInput {
 async function cleanPath(db: Db, orgId: string, flowId: string, input: PathInput) {
   const flow = await getFlow(db, orgId, flowId);
   if (!flow) throw new UserFacingError("Flow not found");
-  const order = flowOrder(flow).map((s) => s.id);
+  const order = readingOrder(flow);
   const chosen = new Set(input.nodeIds);
   const nodeIds = order.filter((id) => chosen.has(id));
   if (nodeIds.length < 2) throw new UserFacingError("Pick at least two screens for a path.");
@@ -173,6 +198,17 @@ async function latestDay(db: Db, orgId: string, surfaceIds: string[]) {
   return r?.d ?? null;
 }
 
+/** Daily or monthly: monthly sheets put every value on the 1st of its month. */
+async function granularityOf(db: Db, orgId: string, surfaceIds: string[], anchor: string): Promise<Granularity> {
+  if (!anchor.endsWith("-01") || !surfaceIds.length) return "day";
+  const rows = await db
+    .selectDistinct({ day: schema.surfaceMetrics.day })
+    .from(schema.surfaceMetrics)
+    .where(and(eq(schema.surfaceMetrics.orgId, orgId), inArray(schema.surfaceMetrics.surfaceId, surfaceIds), gte(schema.surfaceMetrics.day, addDays(anchor, -400))))
+    .limit(60);
+  return looksMonthly(rows.map((r) => r.day)) ? "month" : "day";
+}
+
 async function metricRows(db: Db, orgId: string, surfaceIds: string[], from: string, to: string): Promise<MetricRow[]> {
   if (!surfaceIds.length) return [];
   return db
@@ -203,6 +239,9 @@ export interface FlowAnalytics {
   from: string | null;
   to: string | null;
   days: number;
+  /** "month" when the numbers come one per month (monthly sheet tabs); periods are then whole months. */
+  granularity: Granularity;
+  months: number | null;
   path: PathInfo | null;
   paths: PathInfo[];
   steps: (FlowStep & { surfaceId: string | null })[];
@@ -240,19 +279,19 @@ export async function flowAnalytics(
   const surfaceIds = [...new Set(steps.map((s) => s.surfaceId).filter((x): x is string => !!x))];
 
   const empty: FlowAnalytics = {
-    hasData: false, anchor: null, from: null, to: null, days, path, paths, steps, funnel: null, platforms: [], byPlatform: [],
+    hasData: false, anchor: null, from: null, to: null, days, granularity: "day", months: null, path, paths, steps, funnel: null, platforms: [], byPlatform: [],
     previousConversion: null, change: null, biggestDrop: null, outliers: [], trend: [], trendPlatform: "all", markers: [], segments: [],
   };
   const anchor = await latestDay(db, orgId, surfaceIds);
   if (!anchor) return empty;
 
-  const from = addDays(anchor, -(days - 1));
-  const prevFrom = addDays(from, -days);
+  const granularity = await granularityOf(db, orgId, surfaceIds, anchor);
+  const { from, prevFrom, prevTo, months } = periodWindow(anchor, granularity, days);
   const raw = await metricRows(db, orgId, surfaceIds, prevFrom, anchor);
-  const segments = [...new Set(raw.map((r) => r.segment).filter(Boolean))].sort();
+  const segments = [...new Set(raw.map((r) => r.segment).filter((x) => x && !isVariantSegment(x)))].sort();
   const daily = dailyValues(raw, path?.segment ?? null);
   const totals = totalsBetween(daily, from, anchor);
-  const prevTotals = totalsBetween(daily, prevFrom, addDays(from, -1));
+  const prevTotals = totalsBetween(daily, prevFrom, prevTo);
   const keyed = steps.map((s) => ({ key: s.id, surfaceId: s.surfaceId }));
 
   const funnel = buildFunnel(keyed, totals, "all");
@@ -287,6 +326,8 @@ export async function flowAnalytics(
     from,
     to: anchor,
     days,
+    granularity,
+    months,
     path,
     paths,
     steps,
@@ -317,15 +358,9 @@ export async function flowSummaries(db: Db, orgId: string, days = 30): Promise<R
     .select({ id: schema.flows.id, startNodeId: schema.flows.startNodeId, graph: schema.flows.graph })
     .from(schema.flows)
     .where(eq(schema.flows.orgId, orgId));
-  const mains = flows.map((f) => ({ id: f.id, main: computeMainPath(f.startNodeId, (f.graph as { edges: { from: string; to: string }[] }).edges) }));
+  const mains = flows.map((f) => ({ id: f.id, main: mainPathOf(f.startNodeId, f.graph as Graph) }));
   const surfaceOf = await nodeSurfaces(db, orgId, [...new Set(mains.flatMap((m) => m.main))]);
-  const surfaceIds = [...new Set(surfaceOf.values())];
-  const anchor = await latestDay(db, orgId, surfaceIds);
-  if (!anchor) return {};
-  const from = addDays(anchor, -(days - 1));
-  const daily = dailyValues(await metricRows(db, orgId, surfaceIds, addDays(from, -days), anchor), null);
-  const totals = totalsBetween(daily, from, anchor);
-  const prev = totalsBetween(daily, addDays(from, -days), addDays(from, -1));
+  if (!surfaceOf.size) return {};
   const names = new Map(
     (mains.length
       ? await db
@@ -338,6 +373,14 @@ export async function flowSummaries(db: Db, orgId: string, days = 30): Promise<R
   const out: Record<string, FlowMetricsSummary> = {};
   for (const m of mains) {
     const keyed = m.main.map((id) => ({ key: id, surfaceId: surfaceOf.get(id) ?? null }));
+    // Each flow's period ends on its own latest data (flows fed by different sheets differ).
+    const surfaceIds = [...new Set(keyed.map((k) => k.surfaceId).filter((x): x is string => !!x))];
+    const anchor = await latestDay(db, orgId, surfaceIds);
+    if (!anchor) continue;
+    const w = periodWindow(anchor, await granularityOf(db, orgId, surfaceIds, anchor), days);
+    const daily = dailyValues(await metricRows(db, orgId, surfaceIds, w.prevFrom, anchor), null);
+    const totals = totalsBetween(daily, w.from, anchor);
+    const prev = totalsBetween(daily, w.prevFrom, w.prevTo);
     if (!keyed.some((k) => k.surfaceId && totals.has(`${k.surfaceId}|all`))) continue;
     const f = buildFunnel(keyed, totals, "all");
     const p = buildFunnel(keyed, prev, "all");
@@ -360,6 +403,8 @@ export interface ImportSettings {
   dateFormat: DateFormat;
   /** Step label in the data → design node id (null = ignore). */
   labelMap: Record<string, string | null>;
+  /** Google Sheets: tabs to leave out. Every other tab is read, including tabs added later. */
+  skipTabs?: string[];
 }
 
 export interface ImportSummary {
@@ -370,8 +415,12 @@ export interface ImportSummary {
   to: string | null;
   platforms: string[];
   segments: string[];
+  /** A/B test variants found in the data's variant column. */
+  variants?: string[];
   unmatched: string[];
   skippedDates: number;
+  /** Google Sheets: the tabs read. */
+  tabs?: string[];
 }
 
 async function loadImport(db: Db, orgId: string, importId: string) {
@@ -394,13 +443,30 @@ export async function startImport(
   ws: Workspace,
   userId: string,
   flowId: string,
-  input: { source: "csv"; csv: string; fileName?: string } | { source: "tableau"; viewId: string; viewName?: string },
+  input:
+    | { source: "csv"; csv: string; fileName?: string }
+    | { source: "tableau"; viewId: string; viewName?: string }
+    | { source: "sheets"; link: string },
 ) {
   const flow = await getFlow(deps.db, ws.orgId, flowId);
   if (!flow) throw new UserFacingError("Flow not found");
   let csv: string;
-  if (input.source === "csv") csv = input.csv;
-  else csv = await downloadTableauView(deps, ws.orgId, input.viewId);
+  let ref: string | null = null;
+  let name: string | null = null;
+  if (input.source === "csv") {
+    csv = input.csv;
+    ref = input.fileName ?? null;
+    name = input.fileName ?? "CSV file";
+  } else if (input.source === "tableau") {
+    csv = await downloadTableauView(deps, ws.orgId, input.viewId);
+    ref = input.viewId;
+    name = input.viewName ?? null;
+  } else {
+    const wb = await readSheet(deps, ws.orgId, input.link);
+    csv = workbookCsv(wb, []);
+    ref = wb.id;
+    name = wb.title ?? "Google Sheet";
+  }
   checkCsv(csv);
   const [row] = await deps.db
     .insert(schema.metricImports)
@@ -408,8 +474,8 @@ export async function startImport(
       orgId: ws.orgId,
       flowId,
       source: input.source,
-      sourceRef: input.source === "tableau" ? input.viewId : (input.fileName ?? null),
-      sourceName: input.source === "tableau" ? (input.viewName ?? null) : (input.fileName ?? "CSV file"),
+      sourceRef: ref,
+      sourceName: name,
       pendingCsv: csv,
       createdBy: userId,
     })
@@ -434,10 +500,127 @@ async function downloadTableauView(deps: ServiceDeps, orgId: string, viewId: str
   return adapter.viewCsv(creds, viewId);
 }
 
+/** labelMap value that turns a step label in the data into a new step (built flows). */
+export const NEW_STEP = "new";
+
+/* ---------------- Google Sheets ---------------- */
+
+/** Read a sheet with the workspace's Google connection, or as a link-shared sheet without one. */
+async function readSheet(deps: ServiceDeps, orgId: string, linkOrId: string): Promise<SheetWorkbookDTO> {
+  const adapter = deps.registry.get<SheetAdapter>("google-sheets");
+  const id = adapter.parseSpreadsheetId(linkOrId);
+  if (!id) throw new UserFacingError("Paste the link of a Google Sheet (it looks like docs.google.com/spreadsheets/d/…).");
+  const integration = await findActiveIntegration(deps.db, orgId, "google-sheets");
+  const creds = integration ? await getCredentials(deps, integration.id, orgId) : null;
+  try {
+    return await adapter.readWorkbook(creds, id);
+  } catch (e) {
+    // A connected account that can't see the sheet: a link-shared sheet may still open.
+    if (creds) return adapter.readWorkbook(null, id).catch(() => Promise.reject(e));
+    throw e;
+  }
+}
+
+/**
+ * Every tab as one table: each tab's first row with two or more filled cells is its header,
+ * and a "Sheet tab" column says where each row came from (monthly tabs date their rows).
+ */
+export function workbookCsv(wb: Pick<SheetWorkbookDTO, "tabs">, skipTabs: string[]): string {
+  const skip = new Set(skipTabs);
+  const headers: string[] = [];
+  const rows: Record<string, string>[] = [];
+  for (const tab of wb.tabs) {
+    if (skip.has(tab.title)) continue;
+    const h = tab.rows.findIndex((r) => r.filter((c) => c.trim()).length >= 2);
+    if (h < 0) continue;
+    const seen = new Map<string, number>();
+    const keys = tab.rows[h]!.map((c, i) => {
+      let k = c.trim() || `Column ${i + 1}`;
+      if (k === TAB_COLUMN) k = `${k} (data)`;
+      const n = (seen.get(k) ?? 0) + 1;
+      seen.set(k, n);
+      return n > 1 ? `${k} ${n}` : k;
+    });
+    for (const k of keys) if (!headers.includes(k)) headers.push(k);
+    for (const r of tab.rows.slice(h + 1)) {
+      if (!r.some((c) => c.trim())) continue;
+      const row: Record<string, string> = { [TAB_COLUMN]: tab.title };
+      keys.forEach((k, i) => (row[k] = (r[i] ?? "").trim()));
+      rows.push(row);
+    }
+  }
+  if (!rows.length) throw new UserFacingError("No tab in that sheet has a header row and data under it.");
+  return toCsv([TAB_COLUMN, ...headers], rows);
+}
+
+/** Rows from the tabs that aren't skipped. */
+const keepTabs = (rows: Record<string, string>[], skipTabs?: string[]) =>
+  skipTabs?.length ? rows.filter((r) => !skipTabs.includes(r[TAB_COLUMN] ?? "")) : rows;
+
+/** Read the sheet again and apply it with the saved mapping (new monthly tabs come in too). */
+export async function syncSheet(deps: ServiceDeps, ws: Pick<Workspace, "orgId" | "projectId">, userId: string | undefined, importId: string) {
+  const imp = await loadImport(deps.db, ws.orgId, importId);
+  if (imp.source !== "sheets" || !imp.sourceRef || !imp.settings) throw new UserFacingError("Connect a Google Sheet to this flow first.");
+  try {
+    const wb = await readSheet(deps, ws.orgId, `https://docs.google.com/spreadsheets/d/${imp.sourceRef}`);
+    const settings = imp.settings as ImportSettings;
+    const csv = workbookCsv(wb, settings.skipTabs ?? []);
+    checkCsv(csv);
+    const summary = await writePoints(deps, ws as Workspace, userId, csv, settings);
+    await deps.db
+      .update(schema.metricImports)
+      .set({ summary, appliedAt: new Date(), lastSyncError: null, sourceName: wb.title ?? imp.sourceName })
+      .where(eq(schema.metricImports.id, imp.id));
+    return { summary, flowId: imp.flowId, sheetName: wb.title ?? imp.sourceName };
+  } catch (e) {
+    const msg = e instanceof UserFacingError ? e.message : ((e as { userMessage?: string }).userMessage ?? "Could not read the sheet.");
+    await deps.db.update(schema.metricImports).set({ lastSyncError: msg.slice(0, 300) }).where(eq(schema.metricImports.id, imp.id));
+    throw e;
+  }
+}
+
+export async function setSheetAutoSync(db: Db, orgId: string, importId: string, autoSync: boolean) {
+  const res = await db
+    .update(schema.metricImports)
+    .set({ autoSync })
+    .where(and(eq(schema.metricImports.id, importId), eq(schema.metricImports.orgId, orgId), eq(schema.metricImports.source, "sheets")))
+    .returning({ flowId: schema.metricImports.flowId });
+  if (!res.length) throw new UserFacingError("Sheet not found");
+  return res[0]!;
+}
+
+/** Background: sync every auto-syncing sheet last read more than `everyMs` ago. */
+export async function syncDueSheets(deps: ServiceDeps, everyMs = 6 * 3600_000) {
+  const due = await deps.db
+    .select({ id: schema.metricImports.id, orgId: schema.metricImports.orgId, projectId: schema.designSources.projectId })
+    .from(schema.metricImports)
+    .innerJoin(schema.flows, eq(schema.flows.id, schema.metricImports.flowId))
+    .innerJoin(schema.designSources, eq(schema.designSources.id, schema.flows.sourceId))
+    .where(
+      and(
+        eq(schema.metricImports.source, "sheets"),
+        eq(schema.metricImports.status, "done"),
+        eq(schema.metricImports.autoSync, true),
+        lte(schema.metricImports.appliedAt, new Date(Date.now() - everyMs)),
+      ),
+    )
+    .limit(50);
+  let ok = 0;
+  for (const d of due) {
+    try {
+      await syncSheet(deps, { orgId: d.orgId, projectId: d.projectId }, undefined, d.id);
+      ok++;
+    } catch {
+      /* recorded on the import as lastSyncError */
+    }
+  }
+  return { due: due.length, ok };
+}
+
 export interface ImportPreview {
   id: string;
   flowId: string;
-  source: "csv" | "tableau";
+  source: "csv" | "tableau" | "sheets";
   sourceName: string | null;
   status: "pending" | "done" | "error";
   headers: string[];
@@ -448,9 +631,12 @@ export interface ImportPreview {
   screens: { id: string; name: string }[];
   platforms: string[];
   segments: string[];
+  variants: string[];
   from: string | null;
   to: string | null;
   badDates: string[];
+  /** Google Sheets: every tab, and whether it's read. */
+  tabs: { title: string; rows: number; skipped: boolean }[];
 }
 
 /** Headers, a sample, the guessed (or given) mapping and which screen each step label goes to. */
@@ -458,15 +644,19 @@ export async function previewImport(
   db: Db,
   orgId: string,
   importId: string,
-  override: Partial<Pick<ImportSettings, "mapping" | "dateFormat">> = {},
+  override: Partial<Pick<ImportSettings, "mapping" | "dateFormat" | "skipTabs">> = {},
 ): Promise<ImportPreview> {
   const imp = await loadImport(db, orgId, importId);
   if (!imp.pendingCsv) throw new UserFacingError("This import was already applied.");
   const flow = await getFlow(db, orgId, imp.flowId);
   if (!flow) throw new UserFacingError("Flow not found");
-  const rows = parseCsv(imp.pendingCsv);
-  const headers = rows.length ? Object.keys(rows[0]!) : [];
+  const allRows = parseCsv(imp.pendingCsv);
+  const headers = allRows.length ? Object.keys(allRows[0]!) : [];
   const stored = imp.settings as ImportSettings | null;
+  const skipTabs = override.skipTabs ?? stored?.skipTabs ?? [];
+  const tabCounts = new Map<string, number>();
+  if (imp.source === "sheets") for (const r of allRows) tabCounts.set(r[TAB_COLUMN] ?? "", (tabCounts.get(r[TAB_COLUMN] ?? "") ?? 0) + 1);
+  const rows = keepTabs(allRows, skipTabs);
   const mapping = sanitizeMapping(override.mapping ?? stored?.mapping ?? guessMapping(headers, rows), headers);
   const dateFormat = override.dateFormat ?? stored?.dateFormat ?? "auto";
   const { points, badDates } = collectPoints(rows, mapping, { dateFormat });
@@ -486,14 +676,16 @@ export async function previewImport(
     headers,
     sample: rows.slice(0, 8),
     total: rows.length,
-    settings: { mapping, dateFormat, labelMap },
+    settings: { mapping, dateFormat, labelMap, ...(imp.source === "sheets" ? { skipTabs } : {}) },
     labels: labels.map((l) => ({ label: l, users: users.get(l) ?? 0, nodeId: labelMap[l] ?? null })),
     screens,
     platforms: sortPlatforms(new Set(points.map((p) => p.platform))).concat(points.some((p) => p.platform === "all") ? ["all"] : []),
-    segments: [...new Set(points.map((p) => p.segment).filter(Boolean))].sort(),
+    segments: [...new Set(points.map((p) => p.segment).filter((x) => x && !isVariantSegment(x)))].sort(),
+    variants: [...new Set(points.map((p) => p.segment).filter(isVariantSegment).map((x) => x.slice(3)))].sort(),
     from: daysSorted[0] ?? null,
     to: daysSorted.at(-1) ?? null,
     badDates: badDates.slice(0, 5),
+    tabs: [...tabCounts.entries()].map(([title, n]) => ({ title, rows: n, skipped: skipTabs.includes(title) })),
   };
 }
 
@@ -501,9 +693,19 @@ export async function previewImport(
 function sanitizeMapping(m: ColumnMapping, headers: string[]): ColumnMapping {
   const ok = (h?: string | null) => (h && headers.includes(h) ? h : null);
   if (m.format === "long") {
-    return { format: "long", step: ok(m.step) ?? headers[0] ?? "", value: ok(m.value) ?? headers[1] ?? "", date: ok(m.date), platform: ok(m.platform), segment: ok(m.segment) };
+    const platformColumns = (m.platformColumns ?? []).filter((c) => headers.includes(c));
+    return {
+      format: "long",
+      step: ok(m.step) ?? headers[0] ?? "",
+      value: platformColumns.length ? "" : (ok(m.value) ?? headers[1] ?? ""),
+      platformColumns: platformColumns.length ? platformColumns : null,
+      date: ok(m.date),
+      platform: platformColumns.length ? null : ok(m.platform),
+      segment: ok(m.segment),
+      variant: ok(m.variant),
+    };
   }
-  return { format: "wide", steps: m.steps.filter((s) => headers.includes(s)), date: ok(m.date), platform: ok(m.platform), segment: ok(m.segment) };
+  return { format: "wide", steps: m.steps.filter((s) => headers.includes(s)), date: ok(m.date), platform: ok(m.platform), segment: ok(m.segment), variant: ok(m.variant) };
 }
 
 async function writePoints(
@@ -513,10 +715,10 @@ async function writePoints(
   csv: string,
   settings: ImportSettings,
 ): Promise<ImportSummary> {
-  const rows = parseCsv(csv);
+  const rows = keepTabs(parseCsv(csv), settings.skipTabs);
   const headers = rows.length ? Object.keys(rows[0]!) : [];
   const mapping = sanitizeMapping(settings.mapping, headers);
-  if (mapping.format === "long" ? !mapping.step || !mapping.value : !mapping.steps.length) {
+  if (mapping.format === "long" ? !mapping.step || (!mapping.value && !mapping.platformColumns?.length) : !mapping.steps.length) {
     throw new UserFacingError("Choose which columns hold the steps and the number of users.");
   }
   const { points, badDates } = collectPoints(rows, mapping, { dateFormat: settings.dateFormat });
@@ -559,27 +761,53 @@ async function writePoints(
     from: days[0] ?? null,
     to: days.at(-1) ?? null,
     platforms: [...new Set(list.map((v) => v.platform))],
-    segments: [...new Set(list.map((v) => v.segment).filter(Boolean))].sort(),
+    segments: [...new Set(list.map((v) => v.segment).filter((x) => x && !isVariantSegment(x)))].sort(),
+    variants: [...new Set(list.map((v) => v.segment).filter(isVariantSegment).map((x) => x.slice(3)))].sort(),
     unmatched: labels.filter((l) => !surfaceByLabel.has(l)),
     skippedDates: badDates.length,
+    ...(headers.includes(TAB_COLUMN) ? { tabs: [...new Set(rows.map((r) => r[TAB_COLUMN] ?? ""))] } : {}),
   };
 }
 
 /** Save the numbers with the chosen columns and screens. */
-export async function applyImport(deps: Pick<ServiceDeps, "db">, ws: Workspace, userId: string, importId: string, settings: ImportSettings) {
+export async function applyImport(
+  deps: Pick<ServiceDeps, "db">,
+  ws: Workspace,
+  userId: string,
+  importId: string,
+  settings: ImportSettings,
+  opts: { autoSync?: boolean } = {},
+) {
   const imp = await loadImport(deps.db, ws.orgId, importId);
   if (!imp.pendingCsv) throw new UserFacingError("This import was already applied.");
   const flow = await getFlow(deps.db, ws.orgId, imp.flowId);
   if (!flow) throw new UserFacingError("Flow not found");
-  const valid = new Set(flowOrder(flow).map((s) => s.id));
-  const labelMap = Object.fromEntries(Object.entries(settings.labelMap).map(([l, n]) => [l, n && valid.has(n) ? n : null]));
+  // A flow built in Loupe can take steps straight from the data: "new" adds the label as a step.
+  const fresh = Object.entries(settings.labelMap).filter(([, n]) => n === NEW_STEP).map(([l]) => l);
+  const created: Record<string, string> = {};
+  if (fresh.length) {
+    if (!flow.built) throw new UserFacingError("Only flows built in Loupe can take new steps from the data.");
+    const { addStep } = await import("./builder.js");
+    for (const label of fresh) created[label] = (await addStep(deps.db, ws, userId, flow.id, { name: label })).id;
+  }
+  const valid = new Set([...flowOrder(flow).map((s) => s.id), ...Object.values(created)]);
+  const labelMap = Object.fromEntries(
+    Object.entries(settings.labelMap).map(([l, n]) => [l, created[l] ?? (n && valid.has(n) ? n : null)]),
+  );
   if (!Object.values(labelMap).some(Boolean)) throw new UserFacingError("Match at least one step in the data to a screen.");
   const clean = { ...settings, labelMap };
   const summary = await writePoints(deps, ws, userId, imp.pendingCsv, clean);
   await deps.db
     .update(schema.metricImports)
-    .set({ status: "done", settings: clean, summary, pendingCsv: null, appliedAt: new Date() })
+    .set({ status: "done", settings: clean, summary, pendingCsv: null, appliedAt: new Date(), autoSync: imp.source === "sheets" && opts.autoSync !== false })
     .where(eq(schema.metricImports.id, imp.id));
+  if (imp.source === "sheets") {
+    // One live sheet per flow: older ones stop syncing.
+    await deps.db
+      .update(schema.metricImports)
+      .set({ autoSync: false })
+      .where(and(eq(schema.metricImports.flowId, imp.flowId), eq(schema.metricImports.source, "sheets"), ne(schema.metricImports.id, imp.id)));
+  }
   return { flowId: imp.flowId, summary };
 }
 
@@ -617,6 +845,9 @@ export async function listImports(db: Db, orgId: string, flowId: string) {
       appliedAt: schema.metricImports.appliedAt,
       createdAt: schema.metricImports.createdAt,
       by: schema.users.name,
+      autoSync: schema.metricImports.autoSync,
+      lastSyncError: schema.metricImports.lastSyncError,
+      sourceRef: schema.metricImports.sourceRef,
     })
     .from(schema.metricImports)
     .leftJoin(schema.users, eq(schema.users.id, schema.metricImports.createdBy))
@@ -625,13 +856,16 @@ export async function listImports(db: Db, orgId: string, flowId: string) {
     .limit(20) as Promise<
     {
       id: string;
-      source: "csv" | "tableau";
+      source: "csv" | "tableau" | "sheets";
       sourceName: string | null;
       status: string;
       summary: ImportSummary | null;
       appliedAt: Date | null;
       createdAt: Date;
       by: string | null;
+      autoSync: boolean;
+      lastSyncError: string | null;
+      sourceRef: string | null;
     }[]
   >;
 }
@@ -681,17 +915,19 @@ export async function stepDetail(db: Db, orgId: string, flow: FlowDetail, nodeId
       .select({ id: schema.productSurfaces.id, name: schema.productSurfaces.name })
       .from(schema.productSurfaces)
       .where(eq(schema.productSurfaces.id, surfaceId));
+    const linked = alias(schema.designNodes, "linked");
     const rows = await db
       .select({
         mappingId: schema.mappings.id,
         nodeId: schema.designNodes.id,
         name: schema.designNodes.name,
-        thumbnailUrl: schema.designNodes.thumbnailUrl,
+        thumbnailUrl: sql<string | null>`coalesce(${linked.thumbnailUrl}, ${schema.designNodes.thumbnailUrl})`,
         platform: schema.mappings.platform,
         label: schema.mappings.label,
       })
       .from(schema.mappings)
       .innerJoin(schema.designNodes, eq(schema.designNodes.id, schema.mappings.designNodeId))
+      .leftJoin(linked, eq(linked.id, schema.designNodes.linkedNodeId))
       .where(and(eq(schema.mappings.surfaceId, surfaceId), eq(schema.mappings.orgId, orgId)))
       .orderBy(asc(schema.mappings.createdAt));
     // This flow's screen first; other flows' screens of the same surface are shown as states too.
@@ -723,11 +959,13 @@ export async function stepDetail(db: Db, orgId: string, flow: FlowDetail, nodeId
     }
   }
 
+  // Any imported Figma frame can be a state or platform version of this step.
   const otherFrames = await db
-    .select({ id: schema.designNodes.id, name: schema.designNodes.name, pageName: schema.designNodes.pageName })
+    .select({ id: schema.designNodes.id, name: schema.designNodes.name, pageName: schema.designNodes.pageName, sourceName: schema.designSources.name })
     .from(schema.designNodes)
-    .where(and(eq(schema.designNodes.orgId, orgId), eq(schema.designNodes.sourceId, flow.source.id)))
-    .orderBy(asc(schema.designNodes.pageName), asc(schema.designNodes.name));
+    .innerJoin(schema.designSources, eq(schema.designSources.id, schema.designNodes.sourceId))
+    .where(and(eq(schema.designNodes.orgId, orgId), ne(schema.designSources.externalKey, BOARD_KEY)))
+    .orderBy(asc(schema.designSources.name), asc(schema.designNodes.pageName), asc(schema.designNodes.name));
 
   return {
     step,
@@ -748,20 +986,22 @@ export async function addStepScreen(
   ws: Workspace,
   userId: string,
   nodeId: string,
-  input: { screenNodeId: string; platform: string; label?: string | null },
+  input: { screenNodeId?: string | null; platform: string; label?: string | null },
 ) {
   const surfaceId = await ensureSurface(db, ws, nodeId, userId);
+  const label = input.label?.trim().slice(0, 120) || null;
+  if (!label && input.platform === "all") throw new UserFacingError("Name the state (e.g. “Error”), or pick the platform this screen is for.");
+  // No Figma frame yet: the state is still listed (a placeholder you can design later).
+  input = { ...input, screenNodeId: input.screenNodeId || (await createBoardNode(db, ws, label ?? input.platform, null, "state")) };
   const [node] = await db
     .select({ id: schema.designNodes.id })
     .from(schema.designNodes)
-    .where(and(eq(schema.designNodes.id, input.screenNodeId), eq(schema.designNodes.orgId, ws.orgId)));
+    .where(and(eq(schema.designNodes.id, input.screenNodeId!), eq(schema.designNodes.orgId, ws.orgId)));
   if (!node) throw new UserFacingError("That screen isn't in this workspace.");
-  const label = input.label?.trim() || null;
-  if (!label && input.platform === "all") throw new UserFacingError("Name the state (e.g. “Error”), or pick the platform this screen is for.");
   if (input.screenNodeId === nodeId && !label) throw new UserFacingError("That's already the main screen of this step.");
   await db
     .insert(schema.mappings)
-    .values({ orgId: ws.orgId, designNodeId: input.screenNodeId, surfaceId, confidence: 1, source: "human", confirmedBy: userId, platform: input.platform, label: label ?? input.platform })
+    .values({ orgId: ws.orgId, designNodeId: input.screenNodeId!, surfaceId, confidence: 1, source: "human", confirmedBy: userId, platform: input.platform, label: label ?? input.platform })
     .onConflictDoUpdate({
       target: [schema.mappings.designNodeId, schema.mappings.surfaceId],
       set: { platform: input.platform, label: label ?? input.platform, confirmedBy: userId },

@@ -12,3 +12,5 @@ export * from "./research.js";
 export * from "./ideas.js";
 export * from "./collab.js";
 export * from "./demo.js";
+export * from "./builder.js";
+export * from "./experiments.js";

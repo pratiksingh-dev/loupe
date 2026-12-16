@@ -2,10 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
-import { api, ApiError, type ColumnMapping, type DateFormat, type ImportPreview } from "@/lib/api";
+import { api, ApiError, NEW_STEP, TAB_COLUMN, type ColumnMapping, type DateFormat, type FlowDetail, type ImportPreview } from "@/lib/api";
 import { Badge, Card } from "@/components/ui";
 import { SubmitButton } from "@/components/client";
-import { fmtDay, fmtNum, platformName } from "@/components/numbers";
+import { fmtDay, fmtMonth, fmtNum, platformName } from "@/components/numbers";
 import { applyImportAction } from "../../../../product-actions";
 
 export const metadata: Metadata = { title: "Check the columns" };
@@ -13,24 +13,34 @@ export const metadata: Metadata = { title: "Check the columns" };
 type Search = Record<string, string | string[] | undefined>;
 
 /** Mapping from the column form (GET), or from ?mapping=json after a failed save. */
-function mappingFrom(sp: Search): { mapping?: ColumnMapping; dateFormat?: DateFormat } {
+function mappingFrom(sp: Search): { mapping?: ColumnMapping; dateFormat?: DateFormat; skipTabs?: string[] } {
   const one = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : undefined);
-  const dateFormat = (["auto", "dmy", "mdy"] as const).find((f) => f === one("dateFormat"));
-  if (one("mapping")) {
+  const many = (k: string) => (sp[k] === undefined ? [] : Array.isArray(sp[k]) ? (sp[k] as string[]) : [sp[k] as string]);
+  const json = <T,>(k: string): T | undefined => {
     try {
-      return { mapping: JSON.parse(one("mapping")!) as ColumnMapping, dateFormat };
+      return one(k) ? (JSON.parse(one(k)!) as T) : undefined;
     } catch {
-      return { dateFormat };
+      return undefined;
     }
-  }
+  };
+  const dateFormat = (["auto", "dmy", "mdy"] as const).find((f) => f === one("dateFormat"));
+  // Tabs: the form sends every tab's title (tabList) and the ones kept (keepTab).
+  const tabList = json<string[]>("tabList");
+  const skipTabs = tabList ? tabList.filter((t) => !many("keepTab").includes(t)) : json<string[]>("skipTabs");
+  if (one("mapping")) return { mapping: json<ColumnMapping>("mapping"), dateFormat, skipTabs };
   const format = one("format");
   const opt = (k: string) => one(k) || null;
-  if (format === "long") return { mapping: { format, step: one("step") ?? "", value: one("value") ?? "", date: opt("date"), platform: opt("platform"), segment: opt("segment") }, dateFormat };
-  if (format === "wide") {
-    const steps = sp.steps === undefined ? [] : Array.isArray(sp.steps) ? sp.steps : [sp.steps];
-    return { mapping: { format, steps, date: opt("date"), platform: opt("platform"), segment: opt("segment") }, dateFormat };
+  const base = { date: opt("date"), platform: opt("platform"), segment: opt("segment"), variant: opt("variant") };
+  if (format === "long") {
+    const platformColumns = one("platformMode") === "columns" ? many("platformColumns") : [];
+    return {
+      mapping: { format, step: one("step") ?? "", value: platformColumns.length ? "" : (one("value") ?? ""), ...base, platformColumns: platformColumns.length ? platformColumns : null, ...(platformColumns.length ? { platform: null } : {}) },
+      dateFormat,
+      skipTabs,
+    };
   }
-  return { dateFormat };
+  if (format === "wide") return { mapping: { format, steps: many("steps"), ...base }, dateFormat, skipTabs };
+  return { dateFormat, skipTabs };
 }
 
 function ColumnSelect({ name, label, value, headers, optional }: { name: string; label: string; value: string | null | undefined; headers: string[]; optional?: boolean }) {
@@ -52,11 +62,21 @@ function ColumnSelect({ name, label, value, headers, optional }: { name: string;
 export default async function MapImportPage({ params, searchParams }: { params: Promise<{ id: string; importId: string }>; searchParams: Promise<Search> }) {
   const { id, importId } = await params;
   const sp = await searchParams;
-  const { mapping, dateFormat } = mappingFrom(sp);
-  const qs = new URLSearchParams({ ...(mapping ? { mapping: JSON.stringify(mapping) } : {}), ...(dateFormat ? { dateFormat } : {}) });
+  const { mapping, dateFormat, skipTabs } = mappingFrom(sp);
+  const qs = new URLSearchParams({
+    ...(mapping ? { mapping: JSON.stringify(mapping) } : {}),
+    ...(dateFormat ? { dateFormat } : {}),
+    ...(skipTabs ? { skipTabs: JSON.stringify(skipTabs) } : {}),
+  });
   let p: ImportPreview;
+  let built = false;
   try {
-    p = (await api<{ preview: ImportPreview }>(`/v1/imports/${importId}?${qs}`)).preview;
+    const [preview, flow] = await Promise.all([
+      api<{ preview: ImportPreview }>(`/v1/imports/${importId}?${qs}`).then((r) => r.preview),
+      api<{ flow: FlowDetail }>(`/v1/flows/${id}`).then((r) => r.flow),
+    ]);
+    p = preview;
+    built = flow.built;
   } catch (e) {
     if (e instanceof ApiError && (e.status === 404 || e.status === 400)) {
       return (
@@ -73,19 +93,38 @@ export default async function MapImportPage({ params, searchParams }: { params: 
   if (p.flowId !== id) notFound();
   const m = p.settings.mapping;
   const matched = p.labels.filter((l) => l.nodeId).length;
+  const isSheet = p.source === "sheets";
+  const monthly = m.date === TAB_COLUMN;
+  const skipped = p.settings.skipTabs ?? [];
+  const platformCols = m.format === "long" ? (m.platformColumns ?? []) : [];
 
   return (
     <>
       <Link href={`/flows/${id}/import`} className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
-        <ArrowLeft className="size-4" /> Choose another file
+        <ArrowLeft className="size-4" /> {isSheet ? "Use another sheet" : "Choose another file"}
       </Link>
       <h1 className="text-2xl font-semibold tracking-tight">Check the columns</h1>
       <p className="mt-1 text-sm text-muted">
-        {p.sourceName ?? "Your file"} · {fmtNum(p.total)} rows. Loupe guessed what each column holds; change anything that&apos;s off.
+        {p.sourceName ?? "Your file"} · {fmtNum(p.total)} rows{isSheet && p.tabs.length ? ` across ${p.tabs.length} tabs` : ""}. Loupe guessed what each column holds; change anything that&apos;s off.
       </p>
 
       <Card className="mt-6 p-5">
         <form method="get" className="grid gap-4">
+          {p.tabs.length > 0 && (
+            <fieldset>
+              <legend className="mb-2 text-xs font-medium">Tabs to read {monthly && <span className="font-normal text-muted">· each tab is one month</span>}</legend>
+              <input type="hidden" name="tabList" value={JSON.stringify(p.tabs.map((t) => t.title))} />
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
+                {p.tabs.map((t) => (
+                  <label key={t.title} className="flex items-center gap-1.5">
+                    <input type="checkbox" name="keepTab" value={t.title} defaultChecked={!t.skipped} /> {t.title}
+                    <span className="text-xs text-muted">{fmtNum(t.rows)} rows</span>
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1.5 text-xs text-muted">New tabs added to the sheet later are read on the next sync.</p>
+            </fieldset>
+          )}
           <fieldset className="flex flex-wrap gap-4 text-sm">
             <legend className="mb-2 text-xs font-medium">The data has…</legend>
             <label className="flex items-center gap-2">
@@ -99,12 +138,13 @@ export default async function MapImportPage({ params, searchParams }: { params: 
             {m.format === "long" && (
               <>
                 <ColumnSelect name="step" label="Step names are in" value={m.step} headers={p.headers} />
-                <ColumnSelect name="value" label="Number of users is in" value={m.value} headers={p.headers} />
+                {!platformCols.length && <ColumnSelect name="value" label="Number of users is in" value={m.value} headers={p.headers} />}
               </>
             )}
-            <ColumnSelect name="date" label="Date" value={m.date} headers={p.headers} optional />
-            <ColumnSelect name="platform" label="Platform" value={m.platform} headers={p.headers} optional />
-            <ColumnSelect name="segment" label="Segment (persona, employment…)" value={m.segment} headers={p.headers} optional />
+            <ColumnSelect name="date" label={p.headers.includes(TAB_COLUMN) ? "Date (pick “Sheet tab” for monthly tabs)" : "Date"} value={m.date} headers={p.headers} optional />
+            {!platformCols.length && <ColumnSelect name="platform" label="Platform" value={m.platform} headers={p.headers} optional />}
+            <ColumnSelect name="segment" label="Persona / segment" value={m.segment} headers={p.headers} optional />
+            <ColumnSelect name="variant" label="A/B variant" value={m.variant} headers={p.headers} optional />
             <label className="grid gap-1">
               <span className="text-xs font-medium">Dates are written</span>
               <select name="dateFormat" defaultValue={p.settings.dateFormat} className="h-9 rounded-lg border border-border bg-surface px-2 text-sm">
@@ -114,6 +154,27 @@ export default async function MapImportPage({ params, searchParams }: { params: 
               </select>
             </label>
           </div>
+          {m.format === "long" && (
+            <fieldset>
+              <legend className="mb-2 text-xs font-medium">Platform numbers are…</legend>
+              <div className="flex flex-wrap gap-4 text-sm">
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="platformMode" value="rows" defaultChecked={!platformCols.length} /> in rows (or there&apos;s one number)
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="radio" name="platformMode" value="columns" defaultChecked={platformCols.length > 0} /> in their own columns (Android, iOS, Web…)
+                </label>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
+                {p.headers.map((h) => (
+                  <label key={h} className="flex items-center gap-1.5">
+                    <input type="checkbox" name="platformColumns" value={h} defaultChecked={platformCols.includes(h)} /> {h}
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-muted">Tick the platform columns when you choose “in their own columns”.</p>
+            </fieldset>
+          )}
           {m.format === "wide" && (
             <fieldset>
               <legend className="mb-2 text-xs font-medium">Step columns</legend>
@@ -166,14 +227,19 @@ export default async function MapImportPage({ params, searchParams }: { params: 
         <input type="hidden" name="mapping" value={JSON.stringify(m)} />
         <input type="hidden" name="dateFormat" value={p.settings.dateFormat} />
         <input type="hidden" name="labels" value={JSON.stringify(p.labels.map((l) => l.label))} />
+        {p.tabs.length > 0 && <input type="hidden" name="skipTabs" value={JSON.stringify(skipped)} />}
+        {isSheet && <input type="hidden" name="sheet" value="1" />}
         <Card className="p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold">Match steps to screens</h2>
             <span className="text-xs text-muted">
-              {matched} of {p.labels.length} matched · {fmtDay(p.from, true)} – {fmtDay(p.to, true)}
+              {matched} of {p.labels.length} matched · {monthly ? `${fmtMonth(p.from)} – ${fmtMonth(p.to)}` : `${fmtDay(p.from, true)} – ${fmtDay(p.to, true)}`}
             </span>
           </div>
-          <p className="mt-0.5 text-sm text-muted">Steps left on “Skip” aren&apos;t saved. Two steps on one screen add up.</p>
+          <p className="mt-0.5 text-sm text-muted">
+            Each row of your data is a step; pick the screen it belongs to. Steps left on “Skip” aren&apos;t saved. Two steps on one screen add up.
+            {built && " Choose “Add as a new step” to put it on the flow."}
+          </p>
           {p.badDates.length > 0 && (
             <p className="mt-3 flex items-center gap-2 rounded-lg bg-danger-soft/50 px-3 py-2 text-xs">
               <AlertTriangle className="size-3.5 text-danger" /> Some dates couldn&apos;t be read, e.g. “{p.badDates[0]}”. Try another date format above.
@@ -186,6 +252,11 @@ export default async function MapImportPage({ params, searchParams }: { params: 
             {p.segments.map((x) => (
               <Badge key={x} tone="accent">
                 {x}
+              </Badge>
+            ))}
+            {p.variants.map((x) => (
+              <Badge key={x} tone="success">
+                A/B · {x}
               </Badge>
             ))}
           </div>
@@ -206,6 +277,7 @@ export default async function MapImportPage({ params, searchParams }: { params: 
                     className="h-9 rounded-lg border border-border bg-surface px-2 text-sm outline-none focus:border-accent"
                   >
                     <option value="">Skip</option>
+                    {built && <option value={NEW_STEP}>Add as a new step</option>}
                     {p.screens.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}
@@ -216,10 +288,15 @@ export default async function MapImportPage({ params, searchParams }: { params: 
               ))}
             </ul>
           )}
-          <div className="mt-5">
+          <div className="mt-5 flex flex-wrap items-center gap-4">
             <SubmitButton pendingText="Saving…" disabled={!p.labels.length}>
               Save numbers
             </SubmitButton>
+            {isSheet && (
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" name="autoSync" value="1" defaultChecked /> Keep in sync with the sheet (every 6 hours)
+              </label>
+            )}
           </div>
         </Card>
       </form>

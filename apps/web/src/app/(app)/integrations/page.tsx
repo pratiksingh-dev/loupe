@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Check, ShieldCheck, Table2 } from "lucide-react";
+import { Check, Link2, Sheet, ShieldCheck, Table2 } from "lucide-react";
 import { api, can, getMe, getServerConfig, type Integration } from "@/lib/api";
 import { Badge, Card, Field, Input, PageHeader, buttonClass } from "@/components/ui";
 import { ConfirmSubmit, SubmitButton } from "@/components/client";
@@ -26,6 +26,8 @@ export default async function IntegrationsPage() {
   const figma = integrations.find((i) => i.adapterId === "figma");
   const tableau = integrations.find((i) => i.adapterId === "tableau");
   const figmaConfigured = cfg.adapters.find((a) => a.id === "figma")?.configured;
+  const sheets = integrations.find((i) => i.adapterId === "google-sheets");
+  const sheetsConfigured = cfg.adapters.find((a) => a.id === "google-sheets")?.configured;
 
   return (
     <>
@@ -85,8 +87,57 @@ export default async function IntegrationsPage() {
         </div>
       </Card>
 
-      <h2 id="tableau" className="mb-3 mt-10 text-sm font-semibold text-muted">Funnel numbers</h2>
-      <Card className="p-5">
+      <h2 className="mb-3 mt-10 text-sm font-semibold text-muted">Funnel numbers</h2>
+      <Card className="scroll-mt-20 p-5" id="google-sheets">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-[#0F9D58]/10 text-[#0F9D58]">
+            <Sheet className="size-6" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold">Google Sheets</h3>
+              {sheets ? (
+                <Badge tone="success">
+                  <Check className="size-3" /> Connected
+                </Badge>
+              ) : (
+                <Badge>Works without connecting</Badge>
+              )}
+            </div>
+            <p className="mt-0.5 text-sm text-muted">
+              Keep your funnel in a sheet (one tab per month works well) and Loupe syncs it every 6 hours. On a flow, choose Add numbers → Google Sheets.
+            </p>
+            <ul className="mt-2 grid gap-1 text-xs text-muted">
+              <li className="flex items-center gap-1.5">
+                <Link2 className="size-3.5" /> Sheets shared as <b className="font-medium text-fg">Anyone with the link → Viewer</b> work right away.
+              </li>
+              <li className="flex items-center gap-1.5">
+                <ShieldCheck className="size-3.5" />
+                {sheets
+                  ? `Private sheets are read as ${sheets.displayName ?? "your Google account"} · connected ${timeAgo(sheets.createdAt)}. Read-only.`
+                  : sheetsConfigured
+                    ? "Connect a Google account to read private sheets. Read-only: Loupe never edits them."
+                    : "Private sheets need Google sign-in, which isn't set up on this server yet."}
+              </li>
+            </ul>
+          </div>
+          {editor && sheetsConfigured && (
+            <div className="flex gap-2">
+              <a href="/integrations/google-sheets/connect" className={buttonClass(sheets ? "secondary" : "primary", "sm")}>
+                {sheets ? "Reconnect" : "Connect Google"}
+              </a>
+              {admin && sheets && (
+                <form action={disconnect}>
+                  <input type="hidden" name="id" value={sheets.id} />
+                  <ConfirmSubmit message="Disconnect Google? Link-shared sheets keep syncing; private ones stop." variant="ghost" size="sm" label="Disconnect" />
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card className="mt-3 scroll-mt-20 p-5" id="tableau">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-[#1F457E]/10 text-[#1F457E] dark:text-[#7ea7e6]">
             <Table2 className="size-6" />

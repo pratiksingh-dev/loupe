@@ -1,14 +1,21 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, FileSpreadsheet, Table2 } from "lucide-react";
-import { api, ApiError, can, getMe, type FlowDetail, type Integration } from "@/lib/api";
-import { ButtonLink, Card } from "@/components/ui";
+import { ArrowLeft, Check, FileSpreadsheet, Lock, Sheet, Table2 } from "lucide-react";
+import { api, ApiError, can, getMe, type FlowDetail, type Integration, type ServerConfig } from "@/lib/api";
+import { ButtonLink, Card, Field, Input } from "@/components/ui";
 import { SubmitButton } from "@/components/client";
-import { importTableauViewAction, uploadCsvAction } from "../../../product-actions";
+import { importSheetAction, importTableauViewAction, uploadCsvAction } from "../../../product-actions";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Add numbers" };
+
+const SHEET_EXAMPLE = [
+  ["Step", "Persona", "Android", "iOS", "Web"],
+  ["Loan intro", "", "12,040", "6,100", "3,020"],
+  ["PAN details", "", "9,310", "4,420", "2,200"],
+  ["PAN details", "Student", "1,210", "640", "300"],
+];
 
 const EXAMPLE = `Day,Platform,Step,Users
 2026-12-01,Android,Cart,1204
@@ -17,7 +24,8 @@ const EXAMPLE = `Day,Platform,Step,Users
 
 export default async function ImportPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ source?: string }> }) {
   const { id } = await params;
-  const source = (await searchParams).source === "tableau" ? "tableau" : "csv";
+  const asked = (await searchParams).source;
+  const source = asked === "tableau" || asked === "csv" ? asked : "sheets";
   let flow: FlowDetail;
   try {
     flow = (await api<{ flow: FlowDetail }>(`/v1/flows/${id}`)).flow;
@@ -29,6 +37,9 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
   if (!can(me.workspace.role, "editor")) notFound();
   const { integrations } = await api<{ integrations: Integration[] }>("/v1/integrations");
   const tableau = integrations.find((i) => i.adapterId === "tableau");
+  const google = integrations.find((i) => i.adapterId === "google-sheets");
+  const cfg = source === "sheets" ? await api<ServerConfig>("/v1/config", { allowAnonymous: true }).catch(() => null) : null;
+  const googleConfigured = !!cfg?.adapters.find((a) => a.id === "google-sheets")?.configured;
   let views: { id: string; name: string; group: string | null }[] = [];
   let viewsError: string | null = null;
   if (source === "tableau" && tableau) {
@@ -48,17 +59,19 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
       </Link>
       <h1 className="text-2xl font-semibold tracking-tight">Add numbers to {flow.name}</h1>
       <p className="mt-1 max-w-2xl text-sm text-muted">
-        Users who reached each step, ideally per day and platform. Next you&apos;ll check the columns and match each step in the data to a screen.
+        Users who reached each step, per day or per month, and per platform if you have it. Next you&apos;ll check the columns and match each step in the data to a
+        step of the flow.
       </p>
 
       <div className="mt-6 inline-flex rounded-xl border border-border bg-surface p-0.5">
         {[
-          { id: "csv", label: "CSV file", icon: FileSpreadsheet },
+          { id: "sheets", label: "Google Sheets", icon: Sheet },
           { id: "tableau", label: "Tableau view", icon: Table2 },
+          { id: "csv", label: "CSV file", icon: FileSpreadsheet },
         ].map((t) => (
           <Link
             key={t.id}
-            href={`/flows/${flow.id}/import${t.id === "tableau" ? "?source=tableau" : ""}`}
+            href={`/flows/${flow.id}/import${t.id === "sheets" ? "" : `?source=${t.id}`}`}
             className={cn("inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-sm", source === t.id ? "bg-surface-2 font-medium" : "text-muted hover:text-fg")}
           >
             <t.icon className="size-4" /> {t.label}
@@ -66,7 +79,82 @@ export default async function ImportPage({ params, searchParams }: { params: Pro
         ))}
       </div>
 
-      {source === "csv" ? (
+      {source === "sheets" ? (
+        <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_380px]">
+          <Card className="p-6">
+            <form action={importSheetAction} className="grid gap-4">
+              <input type="hidden" name="flowId" value={flow.id} />
+              <Field
+                label="Link to your Google Sheet"
+                htmlFor="link"
+                hint="Every tab is read: one tab per month works, and tabs you add later come in on the next sync."
+              >
+                <Input id="link" name="link" type="url" required placeholder="https://docs.google.com/spreadsheets/d/…" autoFocus />
+              </Field>
+              <div className="rounded-xl bg-surface-2 p-3 text-xs text-muted">
+                {google ? (
+                  <span className="flex items-start gap-2">
+                    <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+                    Reading as {google.displayName ?? "your Google account"}: private sheets it can open work.
+                  </span>
+                ) : (
+                  <span className="flex items-start gap-2">
+                    <Lock className="mt-0.5 size-3.5 shrink-0" />
+                    <span>
+                      Share the sheet as <b className="text-fg">Anyone with the link → Viewer</b> (Share → General access).
+                      {googleConfigured ? (
+                        <>
+                          {" "}
+                          For private sheets,{" "}
+                          <Link href="/integrations#google-sheets" className="font-medium text-accent hover:underline">
+                            connect a Google account
+                          </Link>
+                          .
+                        </>
+                      ) : null}
+                    </span>
+                  </span>
+                )}
+              </div>
+              <div>
+                <SubmitButton pendingText="Reading the sheet…">Continue</SubmitButton>
+              </div>
+            </form>
+          </Card>
+          <Card className="p-5 text-sm">
+            <h2 className="font-semibold">How to lay out the sheet</h2>
+            <ul className="mt-2 grid list-disc gap-1.5 pl-4 text-muted">
+              <li>
+                One tab per month, named like <b className="text-fg">Nov 2026</b> — or one tab with a date column.
+              </li>
+              <li>A step column with one row per step, and users per platform in columns (Android, iOS, Web) or a single users column.</li>
+              <li>Or one column per step and one row per day.</li>
+              <li>Optional: a persona/segment column, and a variant column for A/B tests (control, B…).</li>
+              <li>A title row above the header is fine.</li>
+            </ul>
+            <div className="mt-3 overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-[11px]">
+                <tbody>
+                  {SHEET_EXAMPLE.map((r, i) => (
+                    <tr key={i} className={i === 0 ? "bg-surface-2 font-medium" : "border-t border-border"}>
+                      {r.map((c, j) => (
+                        <td key={j} className="whitespace-nowrap px-2 py-1">
+                          {c}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="flex gap-1 border-t border-border bg-surface-2 px-2 py-1 text-[10px] text-muted">
+                <span className="rounded bg-surface px-1.5 font-medium text-fg">Nov 2026</span>
+                <span className="px-1.5">Oct 2026</span>
+                <span className="px-1.5">Sep 2026</span>
+              </div>
+            </div>
+          </Card>
+        </div>
+      ) : source === "csv" ? (
         <div className="mt-6 grid gap-6 lg:grid-cols-[1fr_360px]">
           <Card className="p-6">
             <form action={uploadCsvAction} className="grid gap-4">

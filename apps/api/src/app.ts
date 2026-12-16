@@ -27,6 +27,7 @@ import {
   saveOAuthIntegration,
   signState,
   syncDesignSource,
+  syncDueSheets,
   UserFacingError,
   verifyState,
   workspaceOverview,
@@ -44,6 +45,8 @@ export interface AppDeps {
   version?: string;
   config?: ApiConfig;
   registry?: AdapterRegistry;
+  /** Re-read auto-syncing Google Sheets in the background (production server only). */
+  backgroundSync?: boolean;
 }
 
 
@@ -100,6 +103,18 @@ export async function buildApp(deps: AppDeps = {}) {
     if (!deps.db) throw new HttpError(503, "Database not configured");
     if (!vault) throw new HttpError(503, "ENCRYPTION_KEY not configured");
     return { db: deps.db, vault, registry, oauthApps: config.oauthApps };
+  }
+
+  if (deps.backgroundSync && deps.db && vault) {
+    // Sheets marked "keep in sync" are re-read every 6 hours; checked every 30 minutes while awake.
+    const tick = () =>
+      syncDueSheets(services())
+        .then((r) => r.due && app.log.info(r, "synced Google Sheets"))
+        .catch((e) => app.log.error(e, "sheet sync failed"));
+    const timer = setInterval(tick, 30 * 60_000);
+    timer.unref();
+    setTimeout(tick, 60_000).unref();
+    app.addHook("onClose", async () => clearInterval(timer));
   }
 
   /** Resolve the signed-in user (session cookie) and their workspace. */

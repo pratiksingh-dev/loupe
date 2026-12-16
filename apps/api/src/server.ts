@@ -6,7 +6,7 @@ import { buildApp } from "./app.js";
 export async function startServer(opts: { db?: Db; closeDb?: () => Promise<void> }) {
   const env = process.env;
   const version = (env.RENDER_GIT_COMMIT ?? env.RAILWAY_GIT_COMMIT_SHA)?.slice(0, 7);
-  const app = await buildApp({ db: opts.db, version });
+  const app = await buildApp({ db: opts.db, version, backgroundSync: true });
 
   // Hosts without a separate worker service run background jobs inside the API.
   let workers: RunningWorkers | undefined;

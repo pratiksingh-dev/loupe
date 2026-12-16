@@ -15,6 +15,14 @@ export function fmtDay(d: string | null | undefined, withYear = false) {
   return new Date(`${d}T00:00:00Z`).toLocaleDateString("en", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}), timeZone: "UTC" });
 }
 
+const fmtDayOnly = (d: string | null | undefined) => fmtDay(d);
+
+/** "Nov 2026" for monthly numbers (stored on the 1st). */
+export function fmtMonth(d: string | null | undefined) {
+  if (!d) return "–";
+  return new Date(`${d}T00:00:00Z`).toLocaleDateString("en", { month: "short", year: "numeric", timeZone: "UTC" });
+}
+
 /** Change in percentage points: green up, red down (or reversed for "lower is better"). */
 export function Delta({ value, suffix = " pts", invert, className }: { value: number | null | undefined; suffix?: string; invert?: boolean; className?: string }) {
   if (value == null) return <span className={cn("text-xs text-muted", className)}>no earlier data</span>;
@@ -35,12 +43,15 @@ export function TrendChart({
   points,
   markers = [],
   height = 160,
+  monthly = false,
 }: {
   points: { day: string; conversion: number; first: number }[];
   markers?: { day: string; statement: string }[];
   height?: number;
+  monthly?: boolean;
 }) {
-  if (points.length < 2) return <p className="py-8 text-center text-sm text-muted">Not enough days of data for a trend yet.</p>;
+  const fmtDay = monthly ? fmtMonth : fmtDayOnly;
+  if (points.length < 2) return <p className="py-8 text-center text-sm text-muted">Not enough {monthly ? "months" : "days"} of data for a trend yet.</p>;
   const W = 640;
   const H = height;
   const pad = { l: 34, r: 10, t: 12, b: 22 };
@@ -55,7 +66,7 @@ export function TrendChart({
   const idx = new Map(points.map((p, i) => [p.day, i]));
   const labels = [0, Math.floor((points.length - 1) / 2), points.length - 1];
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label={`Daily conversion from ${fmtDay(points[0]!.day)} to ${fmtDay(points.at(-1)!.day)}`}>
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label={`${monthly ? "Monthly" : "Daily"} conversion from ${fmtDay(points[0]!.day)} to ${fmtDay(points.at(-1)!.day)}`}>
       {ticks.map((t) => (
         <g key={t}>
           <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} className="stroke-border" strokeDasharray="3 4" />

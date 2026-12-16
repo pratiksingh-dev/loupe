@@ -42,6 +42,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       figmaLogin = { clientId: env.FIGMA_CLIENT_ID, clientSecret: env.FIGMA_CLIENT_SECRET, scopes: figmaScopes };
     }
   }
+  // Google Sheets for private sheets: its own OAuth client, or the sign-in one when
+  // GOOGLE_SHEETS_OAUTH=true (add the redirect URL below to that client first).
+  const sheetsId = env.GOOGLE_SHEETS_CLIENT_ID || (env.GOOGLE_SHEETS_OAUTH === "true" ? env.GOOGLE_CLIENT_ID : undefined);
+  const sheetsSecret = env.GOOGLE_SHEETS_CLIENT_SECRET || (env.GOOGLE_SHEETS_OAUTH === "true" ? env.GOOGLE_CLIENT_SECRET : undefined);
+  if (sheetsId && sheetsSecret) {
+    oauthApps["google-sheets"] = { clientId: sheetsId, clientSecret: sheetsSecret, redirectUri: `${publicApiUrl}/v1/oauth/google-sheets/callback` };
+  }
   return {
     encryptionKey: env.ENCRYPTION_KEY || undefined,
     authSecret: env.BETTER_AUTH_SECRET || undefined,

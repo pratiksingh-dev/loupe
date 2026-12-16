@@ -1,15 +1,10 @@
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
 import { UserFacingError } from "./errors.js";
-import { computeMainPath } from "./flows.js";
+import { mainPathOf, type Graph } from "./flows.js";
 import { ensureSurface } from "./analytics.js";
 import { parseCsv, suggestStep } from "./funnel-data.js";
 import type { Workspace } from "./workspace.js";
-
-interface Graph {
-  nodeIds: string[];
-  edges: { from: string; to: string }[];
-}
 
 export interface StepChoice {
   nodeId: string;
@@ -39,7 +34,7 @@ export async function stepChoices(db: Db, orgId: string): Promise<StepChoice[]> 
   const out: StepChoice[] = [];
   for (const f of flows) {
     const g = f.graph as Graph;
-    const main = computeMainPath(f.startNodeId, g.edges);
+    const main = mainPathOf(f.startNodeId, g);
     const order = [...main, ...g.nodeIds.filter((id) => !main.includes(id))];
     for (const id of order) {
       const name = nameOf.get(id);

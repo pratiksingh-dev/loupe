@@ -51,7 +51,7 @@ describe("api without database", () => {
     expect((await app.inject({ method: "GET", url: "/health" })).json()).toMatchObject({ status: "ok", db: "not_configured" });
     const cfg = (await app.inject({ method: "GET", url: "/v1/config" })).json();
     expect(cfg.auth.enabled).toBe(false);
-    expect(cfg.adapters.map((a: { id: string }) => a.id)).toEqual(["figma", "amplitude", "tableau"]);
+    expect(cfg.adapters.map((a: { id: string }) => a.id)).toEqual(["figma", "amplitude", "tableau", "google-sheets"]);
   });
 });
 
@@ -196,6 +196,49 @@ describe("api with database", () => {
 
     const activity = (await app.inject({ method: "GET", url: "/v1/activity", headers: as(ada.cookie) })).json().activity;
     expect(activity[0].summary).toContain("added numbers to Loan application");
+  });
+
+  it("builds a flow step by step, tracks an A/B test, and makes an editable copy", async () => {
+    const ada = await signUp("ada@test.dev");
+    const call = (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, payload?: object) =>
+      app.inject({ method, url, headers: as(ada.cookie), ...(payload ? { payload } : {}) });
+
+    const created = await call("POST", "/v1/flows", { name: "KYC", area: "Onboarding", steps: [{ name: "KYC intro" }, { name: "Selfie" }] });
+    expect(created.statusCode).toBe(200);
+    const flowId = created.json().flow.id;
+    const steps = (await call("GET", `/v1/flows/${flowId}`)).json().flow.mainPath;
+    const added = await call("POST", `/v1/flows/${flowId}/steps`, { name: "PAN details", after: steps[0].id });
+    expect(added.statusCode).toBe(200);
+    expect((await call("POST", `/v1/flows/${flowId}/steps`, { name: "Aadhaar fail", branchFrom: steps[0].id })).statusCode).toBe(200);
+    expect((await call("PATCH", `/v1/flows/${flowId}/steps/${steps[1].id}`, { name: "Selfie check" })).statusCode).toBe(200);
+    expect((await call("POST", `/v1/flows/${flowId}/steps/${steps[1].id}/move`, { to: "up" })).statusCode).toBe(200);
+    const flow = (await call("GET", `/v1/flows/${flowId}`)).json().flow;
+    expect(flow).toMatchObject({ built: true, area: "Onboarding" });
+    expect(flow.mainPath.map((s: { name: string }) => s.name)).toEqual(["KYC intro", "Selfie check", "PAN details"]);
+    expect(flow.sideScreens.map((s: { name: string }) => s.name)).toEqual(["Aadhaar fail"]);
+
+    // A state with no design yet, and an A/B test on a step.
+    expect((await call("POST", `/v1/flows/${flowId}/steps/${steps[0].id}/screens`, { label: "Empty" })).statusCode).toBe(200);
+    const exp = await call("POST", `/v1/flows/${flowId}/steps/${steps[0].id}/experiments`, {
+      name: "Shorter intro",
+      startedAt: "2026-11-01",
+      variants: [{ key: "A" }, { key: "B", name: "Short" }],
+    });
+    expect(exp.statusCode).toBe(200);
+    const step = (await call("GET", `/v1/flows/${flowId}/steps/${steps[0].id}`)).json();
+    expect(step.step.screens.map((s: { label: string | null }) => s.label)).toEqual([null, "Empty"]);
+    expect(step.experiments[0]).toMatchObject({ name: "Shorter intro", hasData: false, nextName: "Selfie check" });
+
+    // Figma flows can't be edited directly, but can be copied.
+    await call("POST", "/v1/demo");
+    const demo = (await call("GET", "/v1/flows")).json().flows.find((f: { name: string }) => f.name === "Repay EMI");
+    expect((await call("POST", `/v1/flows/${demo.id}/steps`, { name: "x" })).statusCode).toBe(400);
+    const copy = await call("POST", `/v1/flows/${demo.id}/copy`);
+    expect(copy.statusCode).toBe(200);
+    const copied = (await call("GET", `/v1/flows/${copy.json().flow.id}/analytics`)).json();
+    expect(copied.analytics.hasData).toBe(true); // numbers follow the steps
+    expect((await call("DELETE", `/v1/flows/${flowId}`)).statusCode).toBe(200);
+    expect((await call("GET", "/v1/figma-screens")).json().screens.length).toBeGreaterThan(5);
   });
 
   it("invites a viewer who can comment but not change anything, and shows presence", async () => {

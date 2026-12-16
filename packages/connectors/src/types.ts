@@ -124,9 +124,32 @@ export interface ReportAdapter extends BaseAdapter {
   viewCsv(creds: Credentials, viewId: string): Promise<string>;
 }
 
+/* ---------- Spreadsheets (Google Sheets): one tab per period, read as tables ---------- */
+export interface SheetTabDTO {
+  title: string;
+  rows: string[][];
+}
+
+export interface SheetWorkbookDTO {
+  id: string;
+  title: string | null;
+  tabs: SheetTabDTO[];
+}
+
+export interface SheetAdapter extends BaseAdapter {
+  /** Accepts a sheet link or a raw id; returns the id, or null if it isn't one. */
+  parseSpreadsheetId(input: string): string | null;
+  /**
+   * Every tab with its values. With credentials (a connected account) private sheets work;
+   * without, the sheet must be shared as "Anyone with the link can view".
+   */
+  readWorkbook(creds: Credentials | null, spreadsheetId: string): Promise<SheetWorkbookDTO>;
+  oauth?: OAuthProvider;
+}
+
 /* ---------- Experiments ---------- */
 export interface ExperimentAdapter extends BaseAdapter {
   listExperiments(creds: Credentials, since?: Date): Promise<Omit<Experiment, "id">[]>;
 }
 
-export type AnyAdapter = DesignAdapter | AnalyticsAdapter | ExperimentAdapter | ReportAdapter;
+export type AnyAdapter = DesignAdapter | AnalyticsAdapter | ExperimentAdapter | ReportAdapter | SheetAdapter;

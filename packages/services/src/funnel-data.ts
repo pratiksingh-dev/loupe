@@ -48,6 +48,12 @@ export function parseCsv(input: string): Record<string, string>[] {
   return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
 }
 
+/** Rows → CSV text (the inverse of parseCsv), with the given column order. */
+export function toCsv(headers: string[], rows: Record<string, string>[]): string {
+  const cell = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  return [headers.map(cell).join(","), ...rows.map((r) => headers.map((h) => cell(r[h] ?? "")).join(","))].join("\n");
+}
+
 /* ---------------- Values ---------------- */
 
 export type DateFormat = "auto" | "dmy" | "mdy";
@@ -87,8 +93,32 @@ export function parseDay(v: string, fmt: DateFormat = "auto"): string | null {
   if (m && MONTHS.includes(m[2]!.toLowerCase())) return iso(+m[3]!, MONTHS.indexOf(m[2]!.toLowerCase()) + 1, +m[1]!);
   m = s.match(/^([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})/);
   if (m && MONTHS.includes(m[1]!.toLowerCase())) return iso(+m[3]!, MONTHS.indexOf(m[1]!.toLowerCase()) + 1, +m[2]!);
+  return parseMonth(s);
+}
+
+/**
+ * A month on its own ("Jan 2026", "January-26", "Jan'26", "2026-01", "01/2026", "Nov 2026 data")
+ * → its first day. Monthly sheets name their tabs like this.
+ */
+export function parseMonth(v: string): string | null {
+  const s = v.trim();
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})$/);
+  if (m) return iso(+m[1]!, +m[2]!, 1);
+  m = s.match(/^(\d{1,2})[-/.](\d{4})$/);
+  if (m) return iso(+m[2]!, +m[1]!, 1);
+  // Two-digit years only after ' or - ("Jan'26", "Jan-26"): "Jan 26" could be a day.
+  m = s.match(/\b([A-Za-z]{3,9})\.?(?:[\s,_-]*(\d{4})|\s*['’-](\d{2}))\b/);
+  if (m) {
+    const mo = MONTHS.indexOf(m[1]!.slice(0, 3).toLowerCase());
+    const full = m[1]!.toLowerCase();
+    // "Sept" and full names are fine; reject words that only start like a month ("Market 2026").
+    const ok = mo >= 0 && (full.length === 3 || MONTH_NAMES[mo]!.startsWith(full) || full === "sept");
+    if (ok) return iso(m[2] ? +m[2] : 2000 + +m[3]!, mo + 1, 1);
+  }
   return null;
 }
+
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /** "1,204" → 1204; blanks and text → NaN. */
 export function parseNum(v: string | undefined): number {
@@ -108,30 +138,61 @@ export const round1 = (n: number) => Math.round(n * 10) / 10;
  * wide: one column per step.
  */
 export type ColumnMapping =
-  | { format: "long"; step: string; value: string; date?: string | null; platform?: string | null; segment?: string | null }
-  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null };
+  | {
+      format: "long";
+      step: string;
+      value: string;
+      /** "Step | Android | iOS | Web": one users column per platform (value is then unused). */
+      platformColumns?: string[] | null;
+      date?: string | null;
+      platform?: string | null;
+      segment?: string | null;
+      variant?: string | null;
+    }
+  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null; variant?: string | null };
+
+/** Segment value used for A/B test rows: kept apart from personas and never added into totals. */
+export const VARIANT_PREFIX = "ab:";
+export const isVariantSegment = (s: string) => s.startsWith(VARIANT_PREFIX);
+
+/** A header that names a platform ("Android", "iOS users", "Web"). */
+export const platformHeader = (h: string) => {
+  const p = normPlatform(h);
+  return p === "android" || p === "ios" || p === "web" ? p : null;
+};
 
 const SEGMENT = /persona|segment|employment|cohort|user type|customer type/i;
 
 /** Guess which columns hold what, from header names and values. */
 export function guessMapping(headers: string[], rows: Record<string, string>[]): ColumnMapping {
   const find = (re: RegExp) => headers.find((h) => re.test(h)) ?? null;
-  const date = find(/date|day|week|month/i);
-  const platform = find(/platform|device|\bos\b|source/i);
   const sample = rows.slice(0, 20);
+  // A sheet tab named like a month ("Jan 2026") dates its rows when there is no date column.
+  const tabIsMonth = headers.includes(TAB_COLUMN) && sample.length > 0 && sample.every((r) => parseMonth(r[TAB_COLUMN] ?? ""));
+  const date = headers.find((h) => h !== TAB_COLUMN && /date|day|week|month/i.test(h)) ?? (tabIsMonth ? TAB_COLUMN : null);
+  const platform = find(/platform|device|\bos\b|source/i);
+  const variant = find(/variant|experiment|a\/b|\bab\b|test group|bucket/i);
+  const used = new Set([date, platform, variant, TAB_COLUMN].filter(Boolean));
   const numeric = headers.filter(
-    (h) => h !== date && h !== platform && sample.some((r) => r[h]) && sample.every((r) => !r[h] || !Number.isNaN(parseNum(r[h]))),
+    (h) => !used.has(h) && sample.some((r) => r[h]) && sample.every((r) => !r[h] || !Number.isNaN(parseNum(r[h]))),
   );
-  const text = headers.filter((h) => h !== date && h !== platform && !numeric.includes(h));
+  const text = headers.filter((h) => !used.has(h) && !numeric.includes(h));
   const segment = text.find((h) => SEGMENT.test(h)) ?? null;
   const stepCandidates = text.filter((h) => h !== segment);
   if (stepCandidates.length >= 1 && numeric.length >= 1) {
     const step = stepCandidates.find((h) => /step|stage|event|screen|funnel|measure names/i.test(h)) ?? stepCandidates[0]!;
+    const platformColumns = numeric.filter((h) => platformHeader(h));
+    if (platformColumns.length >= 2 && !platform) {
+      return { format: "long", step, value: "", platformColumns, date, platform: null, segment, variant };
+    }
     const value = numeric.find((h) => /users|count|value|measure values|sessions|number/i.test(h)) ?? numeric[0]!;
-    return { format: "long", step, value, date, platform, segment };
+    return { format: "long", step, value, date, platform, segment, variant };
   }
-  return { format: "wide", steps: numeric, date, platform, segment };
+  return { format: "wide", steps: numeric, date, platform, segment, variant };
 }
+
+/** Column added to Google Sheets data: the tab each row came from. */
+export const TAB_COLUMN = "Sheet tab";
 
 export interface MetricPoint {
   label: string;
@@ -163,11 +224,25 @@ export function collectPoints(
       continue;
     }
     const platform = mapping.platform ? normPlatform(r[mapping.platform]) : "all";
-    const segment = mapping.segment ? (r[mapping.segment] ?? "").trim().replace(/^\(all\)$/i, "") : "";
+    const variant = mapping.variant ? (r[mapping.variant] ?? "").trim() : "";
+    // A/B rows are kept apart: they never add into the totals or the persona numbers.
+    const segment = variant && !/^\(all\)$|^all$|^total$/i.test(variant)
+      ? `${VARIANT_PREFIX}${variant}`
+      : mapping.segment
+        ? (r[mapping.segment] ?? "").trim().replace(/^\(all\)$/i, "")
+        : "";
     if (mapping.format === "long") {
       const label = (r[mapping.step] ?? "").trim();
-      const users = parseNum(r[mapping.value]);
-      if (label && !Number.isNaN(users)) add({ label, platform, segment, day, users });
+      if (!label) continue;
+      if (mapping.platformColumns?.length) {
+        for (const col of mapping.platformColumns) {
+          const users = parseNum(r[col]);
+          if (!Number.isNaN(users)) add({ label, platform: platformHeader(col) ?? normPlatform(col), segment, day, users });
+        }
+      } else {
+        const users = parseNum(r[mapping.value]);
+        if (!Number.isNaN(users)) add({ label, platform, segment, day, users });
+      }
     } else {
       for (const col of mapping.steps) {
         const users = parseNum(r[col]);
@@ -184,8 +259,12 @@ export function collectPoints(
 /** Step labels in the order people reach them (most users first for long data, column order for wide). */
 export function orderedLabels(points: MetricPoint[], mapping: ColumnMapping): string[] {
   if (mapping.format === "wide") return mapping.steps.map((s) => s.trim()).filter((l) => points.some((p) => p.label === l));
+  // Rank on everyone's numbers: A/B rows and persona rows would distort the order.
+  const counted = points.filter((p) => !isVariantSegment(p.segment));
+  const base = counted.some((p) => p.segment === "") ? counted.filter((p) => p.segment === "") : counted;
   const totals = new Map<string, number>();
-  for (const p of points) totals.set(p.label, (totals.get(p.label) ?? 0) + p.users);
+  for (const p of points) if (!totals.has(p.label)) totals.set(p.label, 0);
+  for (const p of base) totals.set(p.label, totals.get(p.label)! + p.users);
   return [...totals.keys()].sort((a, b) => totals.get(b)! - totals.get(a)!);
 }
 
@@ -222,7 +301,7 @@ export interface MetricRow {
 export function dailyValues(rows: MetricRow[], segment: string | null): MetricRow[] {
   const groups = new Map<string, { base: MetricRow; everyone: number | null; sum: number }>();
   for (const r of rows) {
-    if (segment !== null && r.segment !== segment) continue;
+    if (segment !== null ? r.segment !== segment : isVariantSegment(r.segment)) continue;
     const k = `${r.surfaceId}|${r.platform}|${r.day}`;
     const g = groups.get(k) ?? { base: { ...r, segment: segment ?? "" }, everyone: null, sum: 0 };
     if (r.segment === "") g.everyone = r.users;
@@ -396,4 +475,50 @@ export function suggestStep(text: string, steps: StepVocab[]): { id: string; mat
     if (score > 0 && (!best || score > best.score)) best = { id: s.id, matched, score };
   }
   return best ? { id: best.id, matched: best.matched } : null;
+}
+
+/* ---------------- Periods (daily or monthly data) ---------------- */
+
+export type Granularity = "day" | "month";
+
+/** YYYY-MM-01 of the month n months after the one d is in. */
+export function addMonths(d: string, n: number) {
+  const [y, m] = d.split("-").map(Number) as [number, number];
+  const t = y * 12 + (m - 1) + n;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}-01`;
+}
+
+/** Monthly sheets store one value per month, on its first day. */
+export const looksMonthly = (days: string[]) => days.length > 0 && days.every((d) => d.endsWith("-01"));
+
+/**
+ * The window ending on `anchor` and the one before it. Daily data: the last `days` days.
+ * Monthly data: whole months (30 days → 1 month, 90 → 3), so a window never splits a month.
+ */
+export function periodWindow(anchor: string, granularity: Granularity, days: number) {
+  if (granularity === "month") {
+    const months = Math.min(Math.max(Math.round(days / 30), 1), 36);
+    const from = addMonths(anchor, -(months - 1));
+    return { from, prevFrom: addMonths(from, -months), prevTo: addDays(from, -1), months };
+  }
+  const from = addDays(anchor, -(days - 1));
+  return { from, prevFrom: addDays(from, -days), prevTo: addDays(from, -1), months: null };
+}
+
+/* ---------------- A/B tests ---------------- */
+
+/**
+ * Two-sided p-value for "the two conversion rates differ" (two-proportion z-test).
+ * Null when either group is too small for the normal approximation.
+ */
+export function twoProportionP(n1: number, x1: number, n2: number, x2: number): number | null {
+  if (n1 < 30 || n2 < 30) return null;
+  const p = (x1 + x2) / (n1 + n2);
+  const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
+  if (!se) return null;
+  const z = Math.abs(x1 / n1 - x2 / n2) / se;
+  // Normal tail via the Abramowitz–Stegun erfc approximation (error < 1.5e-7).
+  const t = 1 / (1 + 0.3275911 * (z / Math.SQRT2));
+  const erfc = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.exp(-(z * z) / 2);
+  return Math.min(1, Math.max(0, erfc));
 }

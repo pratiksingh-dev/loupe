@@ -24,10 +24,10 @@ export function FlowCard({ flow, metrics }: { flow: FlowSummary; metrics?: FlowM
       <div className="mt-3.5 flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="truncate font-medium group-hover:text-accent">{flow.name}</h3>
-          <p className="mt-0.5 truncate text-xs text-muted">{flow.source.name}</p>
+          <p className="mt-0.5 truncate text-xs text-muted">{flow.built ? `${flow.screens} steps · built in Loupe` : flow.source.name}</p>
         </div>
         <div className="flex shrink-0 gap-1">
-          <Badge>{flow.screens} screens</Badge>
+          <Badge>{flow.screens} {flow.built ? "steps" : "screens"}</Badge>
           {flow.branches > 0 && <Badge tone="accent">+{flow.branches} paths</Badge>}
         </div>
       </div>

@@ -3,7 +3,7 @@
  * Mirrors the canonical model in @loupe/core.
  */
 import {
-  boolean, date, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid,
+  type AnyPgColumn, boolean, date, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
@@ -66,6 +66,8 @@ export const designNodes = pgTable("design_nodes", {
   /** File version this node was last seen in. History/versioning comes later. */
   version: text("version").notNull(),
   thumbnailUrl: text("thumbnail_url"),
+  /** Steps built in Loupe can show a Figma frame as their design; swapping it keeps the step (and its numbers). */
+  linkedNodeId: uuid("linked_node_id").references((): AnyPgColumn => designNodes.id, { onDelete: "set null" }),
   updatedAt: updatedAt(),
 }, (t) => [uniqueIndex("design_nodes_source_ext").on(t.sourceId, t.externalId)]);
 
@@ -75,8 +77,10 @@ export const flows = pgTable("flows", {
   sourceId: uuid("source_id").notNull().references(() => designSources.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   startNodeId: uuid("start_node_id").notNull().references(() => designNodes.id, { onDelete: "cascade" }),
-  /** { nodeIds: string[], edges: {from,to,trigger}[] } */
+  /** { nodeIds: string[], edges: {from,to,trigger}[], main?: string[] } — main is set for flows built in Loupe. */
   graph: jsonb("graph").notNull(),
+  /** Groups flows on the Flows page (e.g. Onboarding, Payments). */
+  area: text("area"),
 }, (t) => [index("flows_source").on(t.sourceId)]);
 
 /** The stable pivot between design and production. */
@@ -218,7 +222,7 @@ export const surfaceMetrics = pgTable("surface_metrics", {
   users: integer("users").notNull(),
 }, (t) => [primaryKey({ columns: [t.surfaceId, t.platform, t.day, t.segment] }), index("surface_metrics_org").on(t.orgId)]);
 
-export const importSource = pgEnum("import_source", ["csv", "tableau"]);
+export const importSource = pgEnum("import_source", ["csv", "tableau", "sheets"]);
 export const importStatus = pgEnum("import_status", ["pending", "done", "error"]);
 
 /** A file or Tableau view of funnel numbers for a flow; kept so "Sync from Tableau" can repeat it. */
@@ -227,7 +231,7 @@ export const metricImports = pgTable("metric_imports", {
   orgId: orgId(),
   flowId: uuid("flow_id").notNull().references(() => flows.id, { onDelete: "cascade" }),
   source: importSource("source").notNull(),
-  /** Tableau view id, or the uploaded file name. */
+  /** Tableau view id, Google spreadsheet id, or the uploaded file name. */
   sourceRef: text("source_ref"),
   sourceName: text("source_name"),
   /** The raw CSV while it waits for column mapping; cleared once applied. */
@@ -239,7 +243,33 @@ export const metricImports = pgTable("metric_imports", {
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: createdAt(),
   appliedAt: timestamp("applied_at", { withTimezone: true }),
+  /** Google Sheets: re-read the sheet every few hours (new monthly tabs are picked up too). */
+  autoSync: boolean("auto_sync").notNull().default(false),
+  lastSyncError: text("last_sync_error"),
 }, (t) => [index("metric_imports_flow").on(t.flowId, t.createdAt)]);
+
+export const experimentStatus = pgEnum("experiment_status", ["running", "ended"]);
+
+/**
+ * An A/B test on one step of a flow. Its numbers come from the data's variant column
+ * (stored in surface_metrics with segment "ab:<variant key>").
+ */
+export const experiments = pgTable("experiments", {
+  id: id(),
+  orgId: orgId(),
+  flowId: uuid("flow_id").notNull().references(() => flows.id, { onDelete: "cascade" }),
+  /** The step the test changes. */
+  nodeId: uuid("node_id").notNull().references(() => designNodes.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  hypothesis: text("hypothesis"),
+  status: experimentStatus("status").notNull().default("running"),
+  startedAt: date("started_at", { mode: "string" }).notNull(),
+  endedAt: date("ended_at", { mode: "string" }),
+  /** [{ key: value in the data, name, nodeId?: screen }] — the first is the control. */
+  variants: jsonb("variants").$type<{ key: string; name: string; nodeId: string | null }[]>().notNull(),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+}, (t) => [index("experiments_flow").on(t.flowId)]);
 
 /** A version of a flow one kind of user goes through (persona, new vs repeat, KYC route). */
 export const flowPaths = pgTable("flow_paths", {

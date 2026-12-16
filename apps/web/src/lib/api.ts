@@ -84,10 +84,15 @@ export interface FlowStep {
   id: string;
   name: string;
   thumbnailUrl: string | null;
+  /** Steps built in Loupe: the Figma frame shown for the step. */
+  linkedNodeId?: string | null;
 }
 export interface FlowSummary {
   id: string;
   name: string;
+  area: string | null;
+  /** Built in Loupe (editable), not read from a Figma file. */
+  built: boolean;
   source: { id: string; name: string; externalKey: string; lastSyncedAt: string | null };
   screens: number;
   branches: number;
@@ -129,6 +134,8 @@ export interface FlowAnalytics {
   from: string | null;
   to: string | null;
   days: number;
+  granularity: "day" | "month";
+  months: number | null;
   path: PathInfo | null;
   paths: PathInfo[];
   steps: (FlowStep & { surfaceId: string | null })[];
@@ -152,37 +159,95 @@ export interface ImportSummary {
   to: string | null;
   platforms: string[];
   segments: string[];
+  variants?: string[];
   unmatched: string[];
   skippedDates: number;
+  tabs?: string[];
 }
 export interface ImportRecord {
   id: string;
-  source: "csv" | "tableau";
+  source: "csv" | "tableau" | "sheets";
   sourceName: string | null;
+  sourceRef: string | null;
   summary: ImportSummary | null;
   appliedAt: string | null;
   by: string | null;
+  autoSync: boolean;
+  lastSyncError: string | null;
 }
 export type ColumnMapping =
-  | { format: "long"; step: string; value: string; date?: string | null; platform?: string | null; segment?: string | null }
-  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null };
+  | {
+      format: "long";
+      step: string;
+      value: string;
+      platformColumns?: string[] | null;
+      date?: string | null;
+      platform?: string | null;
+      segment?: string | null;
+      variant?: string | null;
+    }
+  | { format: "wide"; steps: string[]; date?: string | null; platform?: string | null; segment?: string | null; variant?: string | null };
+/** labelMap value that makes a step label in the data a new step (built flows). */
+export const NEW_STEP = "new";
+/** Column holding the Google Sheets tab each row came from. */
+export const TAB_COLUMN = "Sheet tab";
 export type DateFormat = "auto" | "dmy" | "mdy";
 export interface ImportPreview {
   id: string;
   flowId: string;
-  source: "csv" | "tableau";
+  source: "csv" | "tableau" | "sheets";
   sourceName: string | null;
   headers: string[];
   sample: Record<string, string>[];
   total: number;
-  settings: { mapping: ColumnMapping; dateFormat: DateFormat; labelMap: Record<string, string | null> };
+  settings: { mapping: ColumnMapping; dateFormat: DateFormat; labelMap: Record<string, string | null>; skipTabs?: string[] };
   labels: { label: string; users: number; nodeId: string | null }[];
   screens: { id: string; name: string }[];
   platforms: string[];
   segments: string[];
+  variants: string[];
   from: string | null;
   to: string | null;
   badDates: string[];
+  tabs: { title: string; rows: number; skipped: boolean }[];
+}
+export interface FigmaScreen {
+  id: string;
+  name: string;
+  pageName: string | null;
+  thumbnailUrl: string | null;
+  sourceId: string;
+  sourceName: string;
+}
+export interface VariantResult {
+  key: string;
+  name: string;
+  nodeId: string | null;
+  thumbnailUrl: string | null;
+  users: number;
+  next: number | null;
+  rate: number | null;
+  finished: number | null;
+  finishRate: number | null;
+  lift: number | null;
+  p: number | null;
+}
+export interface Experiment {
+  id: string;
+  name: string;
+  hypothesis: string | null;
+  status: "running" | "ended";
+  startedAt: string;
+  endedAt: string | null;
+  nodeId: string;
+  stepName: string;
+  nextName: string | null;
+  endName: string | null;
+  from: string;
+  to: string | null;
+  variants: VariantResult[];
+  leader: string | null;
+  hasData: boolean;
 }
 export interface FlowMetricsSummary {
   conversion: number | null;
@@ -260,7 +325,7 @@ export interface StepDetail {
     rows: { platform: string; users: number; next: number | null; rate: number | null }[];
     nextName: string | null;
   };
-  frames: { id: string; name: string; pageName: string | null }[];
+  frames: { id: string; name: string; pageName: string | null; sourceName?: string }[];
 }
 export interface Member {
   userId: string;
