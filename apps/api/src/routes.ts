@@ -46,6 +46,8 @@ import {
   listComments,
   listIdeas,
   listImports,
+  listSheets,
+  removeSheet,
   listInvites,
   listMembers,
   listNotes,
@@ -363,6 +365,18 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     const { id } = z.object({ id: uuid }).parse(req.params);
     const { autoSync } = z.object({ autoSync: z.boolean() }).parse(req.body);
     return setSheetAutoSync(db(), orgId(req), id, autoSync);
+  });
+
+  r.get("/v1/sheets", async (req) => ({ sheets: await listSheets(db(), orgId(req)) }));
+
+  r.delete("/v1/imports/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const gone = await removeSheet(db(), orgId(req), id);
+    if (!gone) throw new HttpError(404, "Not found");
+    const flow = await getFlow(db(), orgId(req), gone.flowId);
+    await log(req, `stopped syncing ${gone.sourceName ?? "a Google Sheet"} into ${flow?.name ?? "a flow"}`, `/flows/${gone.flowId}`);
+    return { ok: true };
   });
 
   /* building flows */

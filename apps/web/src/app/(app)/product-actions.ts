@@ -10,7 +10,11 @@ const isRedirect = (e: unknown) =>
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 /** Only same-app paths, never another site. */
 const safeBack = (v: string, fallback: string) => (/^\/(?!\/)/.test(v) ? v : fallback);
-const withParam = (url: string, params: Record<string, string>) => `${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams(params)}`;
+/** Add query params to a path, keeping any #fragment at the end. */
+const withParam = (url: string, params: Record<string, string>) => {
+  const [path, hash] = url.split("#", 2) as [string, string | undefined];
+  return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams(params)}${hash ? `#${hash}` : ""}`;
+};
 
 /** Call the API, then go back with a toast; on failure go back with the error. */
 async function run<T>(back: string, call: () => Promise<T>, toast: string | ((r: T) => string), next?: (r: T) => string): Promise<never> {
@@ -151,7 +155,8 @@ export async function applyImportAction(formData: FormData) {
 export async function importSheetAction(formData: FormData) {
   const flowId = str(formData, "flowId");
   const link = str(formData, "link");
-  const back = `/flows/${flowId}/import?source=sheets`;
+  const back = safeBack(str(formData, "back"), `/flows/${flowId}/import?source=sheets`);
+  if (!flowId) redirect(withParam(back, { error: "Pick the flow this sheet's numbers belong to." }));
   if (!link) redirect(withParam(back, { error: "Paste the link of your Google Sheet." }));
   await run(
     back,
@@ -167,6 +172,14 @@ export async function syncSheetAction(formData: FormData) {
     safeBack(str(formData, "back"), `/flows/${flowId}`),
     () => api<{ summary: { days: number; tabs?: string[] } }>(`/v1/imports/${str(formData, "importId")}/sync`, { method: "POST" }),
     (r) => `Synced from Google Sheets${r.summary.tabs ? `: ${r.summary.tabs.length} tabs` : ""}.`,
+  );
+}
+
+export async function removeSheetAction(formData: FormData) {
+  await run(
+    safeBack(str(formData, "back"), "/integrations"),
+    () => post(`/v1/imports/${str(formData, "importId")}`, undefined, "DELETE"),
+    "Sheet removed. Numbers already brought in stay on the flow.",
   );
 }
 

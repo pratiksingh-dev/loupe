@@ -212,6 +212,19 @@ export interface ImportPreview {
   badDates: string[];
   tabs: { title: string; rows: number; skipped: boolean }[];
 }
+export interface SheetLink {
+  id: string;
+  flowId: string;
+  flowName: string;
+  flowArchived: boolean;
+  sourceName: string | null;
+  sourceRef: string | null;
+  autoSync: boolean;
+  lastSyncError: string | null;
+  appliedAt: string | null;
+  tabs: number | null;
+  by: string | null;
+}
 export interface FigmaScreen {
   id: string;
   name: string;

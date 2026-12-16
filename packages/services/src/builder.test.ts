@@ -34,6 +34,8 @@ import {
   stepDetail,
   syncDesignSource,
   syncDueSheets,
+  listSheets,
+  removeSheet,
   syncSheet,
   updateStep,
   workbookCsv,
@@ -230,6 +232,15 @@ describe("flow builder, Google Sheets and A/B tests", () => {
     await expect(syncSheet(deps, ws, u.id, imp.id)).rejects.toThrow(/header row/);
     const [row] = await db.select().from(schema.metricImports).where(eq(schema.metricImports.id, imp.id));
     expect(row!.lastSyncError).toMatch(/header row/);
+
+    // The Integrations page lists the sheet; removing it stops syncing but keeps the numbers.
+    const sheets = await listSheets(db, ws.orgId);
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]).toMatchObject({ flowId, autoSync: true, tabs: 3 });
+    expect(sheets[0]!.lastSyncError).toMatch(/header row/);
+    expect(await removeSheet(db, ws.orgId, sheets[0]!.id)).toBeTruthy();
+    expect(await listSheets(db, ws.orgId)).toEqual([]);
+    expect((await flowAnalytics(db, ws.orgId, flow, { days: 30 })).funnel!.steps[0]!.users).toBe(4500);
   });
 
   it("reads month names and sheet layouts", () => {

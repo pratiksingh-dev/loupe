@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
-import { Check, Link2, Sheet, ShieldCheck, Table2 } from "lucide-react";
-import { api, can, getMe, getServerConfig, type Integration } from "@/lib/api";
+import { Check, ExternalLink, Link2, Plus, RefreshCw, Sheet, ShieldCheck, Table2, TriangleAlert } from "lucide-react";
+import { api, can, getMe, getServerConfig, type FlowSummary, type Integration, type SheetLink } from "@/lib/api";
 import { Badge, Card, Field, Input, PageHeader, buttonClass } from "@/components/ui";
 import { ConfirmSubmit, SubmitButton } from "@/components/client";
-import { connectTableauAction } from "../product-actions";
+import { connectTableauAction, importSheetAction, removeSheetAction, setAutoSyncAction, syncSheetAction } from "../product-actions";
 import { FigmaIcon } from "@/components/icons";
 import { disconnect } from "../actions";
 import { cn, timeAgo } from "@/lib/utils";
@@ -20,13 +20,21 @@ const SOON = [
 ];
 
 export default async function IntegrationsPage() {
-  const [{ integrations }, cfg, me] = await Promise.all([api<{ integrations: Integration[] }>("/v1/integrations"), getServerConfig(), getMe()]);
+  const [{ integrations }, cfg, me, { sheets }, { flows }] = await Promise.all([
+    api<{ integrations: Integration[] }>("/v1/integrations"),
+    getServerConfig(),
+    getMe(),
+    api<{ sheets: SheetLink[] }>("/v1/sheets").catch(() => ({ sheets: [] as SheetLink[] })),
+    api<{ flows: FlowSummary[] }>("/v1/flows").catch(() => ({ flows: [] as FlowSummary[] })),
+  ]);
+  const back = "/integrations#google-sheets";
+  const sheetUrl = (ref: string | null) => (ref ? `https://docs.google.com/spreadsheets/d/${ref}` : null);
   const admin = can(me.workspace.role, "admin");
   const editor = can(me.workspace.role, "editor");
   const figma = integrations.find((i) => i.adapterId === "figma");
   const tableau = integrations.find((i) => i.adapterId === "tableau");
   const figmaConfigured = cfg.adapters.find((a) => a.id === "figma")?.configured;
-  const sheets = integrations.find((i) => i.adapterId === "google-sheets");
+  const google = integrations.find((i) => i.adapterId === "google-sheets");
   const sheetsConfigured = cfg.adapters.find((a) => a.id === "google-sheets")?.configured;
 
   return (
@@ -96,7 +104,7 @@ export default async function IntegrationsPage() {
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h3 className="font-semibold">Google Sheets</h3>
-              {sheets ? (
+              {google ? (
                 <Badge tone="success">
                   <Check className="size-3" /> Connected
                 </Badge>
@@ -113,8 +121,8 @@ export default async function IntegrationsPage() {
               </li>
               <li className="flex items-center gap-1.5">
                 <ShieldCheck className="size-3.5" />
-                {sheets
-                  ? `Private sheets are read as ${sheets.displayName ?? "your Google account"} · connected ${timeAgo(sheets.createdAt)}. Read-only.`
+                {google
+                  ? `Private sheets are read as ${google.displayName ?? "your Google account"} · connected ${timeAgo(google.createdAt)}. Read-only.`
                   : sheetsConfigured
                     ? "Connect a Google account to read private sheets. Read-only: Loupe never edits them."
                     : "Private sheets need Google sign-in, which isn't set up on this server yet."}
@@ -123,16 +131,144 @@ export default async function IntegrationsPage() {
           </div>
           {editor && sheetsConfigured && (
             <div className="flex gap-2">
-              <a href="/integrations/google-sheets/connect" className={buttonClass(sheets ? "secondary" : "primary", "sm")}>
-                {sheets ? "Reconnect" : "Connect Google"}
+              <a href="/integrations/google-sheets/connect" className={buttonClass(google ? "secondary" : "primary", "sm")}>
+                {google ? "Reconnect" : "Connect Google"}
               </a>
-              {admin && sheets && (
+              {admin && google && (
                 <form action={disconnect}>
-                  <input type="hidden" name="id" value={sheets.id} />
+                  <input type="hidden" name="id" value={google.id} />
                   <ConfirmSubmit message="Disconnect Google? Link-shared sheets keep syncing; private ones stop." variant="ghost" size="sm" label="Disconnect" />
                 </form>
               )}
             </div>
+          )}
+        </div>
+
+        <div className="mt-5 border-t border-border pt-4 sm:ml-16">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h4 className="text-sm font-semibold">Your sheets</h4>
+            <span className="text-xs text-muted">
+              {sheets.length} {sheets.length === 1 ? "sheet" : "sheets"} feeding {new Set(sheets.map((x) => x.flowId)).size}{" "}
+              {new Set(sheets.map((x) => x.flowId)).size === 1 ? "flow" : "flows"}
+            </span>
+          </div>
+          {sheets.length === 0 ? (
+            <p className="mt-2 text-sm text-muted">No sheets yet. Add one below and pick the flow its numbers belong to.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-border rounded-xl border border-border">
+              {sheets.map((x) => (
+                <li key={x.id} className="flex flex-col gap-3 p-3 lg:flex-row lg:items-center">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                      {sheetUrl(x.sourceRef) ? (
+                        <a href={sheetUrl(x.sourceRef)!} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium hover:underline">
+                          {x.sourceName ?? "Google Sheet"} <ExternalLink className="size-3 text-muted" />
+                        </a>
+                      ) : (
+                        <span className="font-medium">{x.sourceName ?? "Google Sheet"}</span>
+                      )}
+                      <span className="text-muted">→</span>
+                      <a href={`/flows/${x.flowId}`} className="font-medium text-accent hover:underline">
+                        {x.flowName}
+                      </a>
+                      {x.flowArchived && <Badge>Archived flow</Badge>}
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      {x.tabs !== null && `${x.tabs} ${x.tabs === 1 ? "tab" : "tabs"} · `}
+                      {x.appliedAt ? `synced ${timeAgo(x.appliedAt)}` : "not synced yet"}
+                      {" · "}
+                      {x.flowArchived ? "paused while the flow is archived" : x.autoSync ? "auto-sync every 6 hours" : "auto-sync off"}
+                    </p>
+                    {x.lastSyncError && (
+                      <p className="mt-1 flex items-start gap-1.5 text-xs text-danger">
+                        <TriangleAlert className="mt-px size-3.5 shrink-0" /> Last sync failed: {x.lastSyncError}
+                      </p>
+                    )}
+                  </div>
+                  {editor && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <form action={syncSheetAction}>
+                        <input type="hidden" name="flowId" value={x.flowId} />
+                        <input type="hidden" name="importId" value={x.id} />
+                        <input type="hidden" name="back" value={back} />
+                        <SubmitButton variant="secondary" size="sm" pendingText="Syncing…">
+                          <RefreshCw className="size-3.5" /> Sync now
+                        </SubmitButton>
+                      </form>
+                      <form action={setAutoSyncAction}>
+                        <input type="hidden" name="flowId" value={x.flowId} />
+                        <input type="hidden" name="importId" value={x.id} />
+                        <input type="hidden" name="back" value={back} />
+                        <input type="hidden" name="autoSync" value={x.autoSync ? "0" : "1"} />
+                        <SubmitButton variant="ghost" size="sm">
+                          {x.autoSync ? "Pause auto-sync" : "Turn on auto-sync"}
+                        </SubmitButton>
+                      </form>
+                      {sheetUrl(x.sourceRef) && (
+                        <form action={importSheetAction}>
+                          <input type="hidden" name="flowId" value={x.flowId} />
+                          <input type="hidden" name="link" value={sheetUrl(x.sourceRef)!} />
+                          <input type="hidden" name="back" value={back} />
+                          <SubmitButton variant="ghost" size="sm" pendingText="Reading…">
+                            Change mapping
+                          </SubmitButton>
+                        </form>
+                      )}
+                      <form action={removeSheetAction}>
+                        <input type="hidden" name="importId" value={x.id} />
+                        <input type="hidden" name="back" value={back} />
+                        <ConfirmSubmit
+                          message={`Stop syncing ${x.sourceName ?? "this sheet"} into ${x.flowName}? Numbers already brought in stay on the flow.`}
+                          variant="ghost"
+                          size="sm"
+                          label={<span className="text-danger">Remove</span>}
+                        />
+                      </form>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {editor && (
+            <details className="mt-4" open={sheets.length === 0}>
+              <summary className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-medium text-accent">
+                <Plus className="size-4" /> Add a sheet
+              </summary>
+              {flows.length === 0 ? (
+                <p className="mt-3 text-sm text-muted">
+                  Create a flow first: its steps are what the sheet&apos;s rows are matched to.{" "}
+                  <a href="/flows?new=1" className="font-medium text-accent hover:underline">
+                    New flow
+                  </a>
+                </p>
+              ) : (
+                <form action={importSheetAction} className="mt-3 grid max-w-3xl gap-3 sm:grid-cols-[1fr_240px_auto] sm:items-end">
+                  <input type="hidden" name="back" value={back} />
+                  <Field label="Link to the Google Sheet" htmlFor="sheet-link">
+                    <Input id="sheet-link" name="link" type="url" required placeholder="https://docs.google.com/spreadsheets/d/…" />
+                  </Field>
+                  <Field label="Numbers for the flow" htmlFor="sheet-flow">
+                    <select id="sheet-flow" name="flowId" required defaultValue="" className="h-10 w-full rounded-xl border border-border bg-surface px-3 text-sm">
+                      <option value="" disabled>
+                        Pick a flow…
+                      </option>
+                      {flows.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.area ? `${f.area} · ` : ""}
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <SubmitButton pendingText="Reading…">Continue</SubmitButton>
+                  <p className="text-xs text-muted sm:col-span-3">
+                    Next you&apos;ll pick the tabs and columns and match each row to a step of the flow. One sheet can feed several flows: add it again and pick another flow.
+                  </p>
+                </form>
+              )}
+            </details>
           )}
         </div>
       </Card>

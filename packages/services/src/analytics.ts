@@ -872,6 +872,87 @@ export async function listImports(db: Db, orgId: string, flowId: string) {
   >;
 }
 
+export interface SheetLink {
+  id: string;
+  flowId: string;
+  flowName: string;
+  flowArchived: boolean;
+  sourceName: string | null;
+  sourceRef: string | null;
+  autoSync: boolean;
+  lastSyncError: string | null;
+  appliedAt: Date | null;
+  tabs: number | null;
+  by: string | null;
+}
+
+/** Every Google Sheet feeding a flow: the latest import per flow and sheet. */
+export async function listSheets(db: Db, orgId: string): Promise<SheetLink[]> {
+  const rows = await db
+    .select({
+      id: schema.metricImports.id,
+      flowId: schema.flows.id,
+      flowName: schema.flows.name,
+      archivedAt: schema.flows.archivedAt,
+      sourceName: schema.metricImports.sourceName,
+      sourceRef: schema.metricImports.sourceRef,
+      autoSync: schema.metricImports.autoSync,
+      lastSyncError: schema.metricImports.lastSyncError,
+      appliedAt: schema.metricImports.appliedAt,
+      summary: schema.metricImports.summary,
+      by: schema.users.name,
+    })
+    .from(schema.metricImports)
+    .innerJoin(schema.flows, eq(schema.flows.id, schema.metricImports.flowId))
+    .leftJoin(schema.users, eq(schema.users.id, schema.metricImports.createdBy))
+    .where(
+      and(eq(schema.metricImports.orgId, orgId), eq(schema.metricImports.source, "sheets"), eq(schema.metricImports.status, "done"), isNull(schema.flows.deletedAt)),
+    )
+    .orderBy(desc(schema.metricImports.appliedAt));
+  const seen = new Set<string>();
+  const out: SheetLink[] = [];
+  for (const r of rows) {
+    const key = `${r.flowId}|${r.sourceRef}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const tabs = (r.summary as ImportSummary | null)?.tabs;
+    out.push({
+      id: r.id,
+      flowId: r.flowId,
+      flowName: r.flowName,
+      flowArchived: !!r.archivedAt,
+      sourceName: r.sourceName,
+      sourceRef: r.sourceRef,
+      autoSync: r.autoSync,
+      lastSyncError: r.lastSyncError,
+      appliedAt: r.appliedAt,
+      tabs: tabs ? tabs.length : null,
+      by: r.by,
+    });
+  }
+  return out.sort((a, b) => a.flowName.localeCompare(b.flowName));
+}
+
+/** Stop a sheet feeding a flow: its import records go; numbers already brought in stay. */
+export async function removeSheet(db: Db, orgId: string, importId: string) {
+  const [imp] = await db
+    .select({ flowId: schema.metricImports.flowId, sourceRef: schema.metricImports.sourceRef, sourceName: schema.metricImports.sourceName })
+    .from(schema.metricImports)
+    .where(and(eq(schema.metricImports.id, importId), eq(schema.metricImports.orgId, orgId), eq(schema.metricImports.source, "sheets")));
+  if (!imp) return undefined;
+  await db
+    .delete(schema.metricImports)
+    .where(
+      and(
+        eq(schema.metricImports.orgId, orgId),
+        eq(schema.metricImports.flowId, imp.flowId),
+        eq(schema.metricImports.source, "sheets"),
+        imp.sourceRef ? eq(schema.metricImports.sourceRef, imp.sourceRef) : eq(schema.metricImports.id, importId),
+      ),
+    );
+  return imp;
+}
+
 /** Imports that were started but never mapped, older than a day: dropped to keep the table small. */
 export async function pruneStaleImports(db: Db) {
   await db
