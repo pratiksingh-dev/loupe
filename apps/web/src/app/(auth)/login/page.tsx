@@ -21,6 +21,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
 
 function decodeAuthError(code: string) {
   if (/forbidden|invite/i.test(code)) return "Sign-ups are invite-only right now.";
-  if (/account_not_linked/i.test(code)) return "This email is already registered with a different sign-in method.";
+  // Better Auth only links Google/Figma to an existing account once that account's email is verified.
+  if (/account.?not.?linked/i.test(code)) {
+    return "You already have a Loupe account with this email. Sign in with your email and password below, verify your email, and then Continue with Figma or Google will work too.";
+  }
   return "Sign-in didn't complete. Please try again.";
 }

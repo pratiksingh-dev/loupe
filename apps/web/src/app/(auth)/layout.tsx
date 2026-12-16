@@ -13,7 +13,16 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
         <div className="flex flex-1 items-center justify-center py-10">
           <div className="w-full max-w-sm animate-in">{children}</div>
         </div>
-        <p className="text-center text-xs text-muted">© {new Date().getFullYear()} Loupe</p>
+        <p className="text-center text-xs text-muted">
+          © {new Date().getFullYear()} Loupe ·{" "}
+          <Link href="/privacy" className="hover:text-fg">
+            Privacy
+          </Link>{" "}
+          ·{" "}
+          <Link href="/terms" className="hover:text-fg">
+            Terms
+          </Link>
+        </p>
       </div>
       <aside className="relative hidden overflow-hidden border-l border-border bg-surface-2 lg:flex lg:flex-col lg:justify-center lg:px-14">
         <div className="pointer-events-none absolute -right-32 -top-32 size-96 rounded-full bg-accent/20 blur-3xl" />
