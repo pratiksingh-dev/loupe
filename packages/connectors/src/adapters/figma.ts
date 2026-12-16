@@ -167,28 +167,42 @@ async function figmaFetch(creds: Credentials, path: string): Promise<Response> {
   if (!token) throw new Error("Figma accessToken missing");
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`${FIGMA_API}${path}`, { headers: { Authorization: `Bearer ${token}` } });
-    // Figma rate limits with 429 + Retry-After; retry once, briefly.
-    if (res.status === 429 && attempt === 0) {
-      const wait = Math.min(Number(res.headers.get("retry-after") ?? 2), 10);
-      await new Promise((r) => setTimeout(r, wait * 1000));
+    // Figma rate limits with 429 + Retry-After (seconds). Wait and retry once only when the wait
+    // is short; a longer wait is reported, since retrying sooner just uses up more of the limit.
+    const retryAfter = Number(res.headers.get("retry-after"));
+    if (res.status === 429 && attempt === 0 && (!Number.isFinite(retryAfter) || retryAfter <= 10)) {
+      await new Promise((r) => setTimeout(r, (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2) * 1000));
       continue;
     }
-    if (!res.ok) throw new FigmaApiError(res.status, await res.text());
+    if (!res.ok) throw new FigmaApiError(res.status, await res.text(), Number.isFinite(retryAfter) ? retryAfter : null);
     return res;
   }
 }
 
+/** "about 3 minutes", "about 2 hours", "about 4 days". */
+export function waitText(seconds: number) {
+  const m = Math.ceil(seconds / 60);
+  if (m < 2) return "a minute";
+  if (m < 90) return `about ${m} minutes`;
+  const h = Math.round(m / 60);
+  if (h < 36) return `about ${h} hours`;
+  return `about ${Math.round(h / 24)} days`;
+}
+
 export class FigmaApiError extends IntegrationError {
-  constructor(public status: number, body: string) {
+  constructor(public status: number, body: string, public retryAfter: number | null = null) {
     const invalidToken = status === 401 || (status === 403 && /invalid token|expired/i.test(body));
     const kind = invalidToken ? "auth" : status === 403 || status === 404 ? "access" : status === 429 ? "rate_limit" : "unavailable";
     const userMessage = {
       auth: "Your Figma connection has expired. Reconnect Figma and try again.",
       access: "Figma says the connected account can't open this file. Check the link, and that this account has access to it.",
-      rate_limit: "Figma is rate-limiting requests right now. Try again in a minute.",
+      rate_limit:
+        retryAfter && retryAfter > 90
+          ? `Figma has paused requests from this Figma account for ${waitText(retryAfter)}. Its API allows only so many file reads per period, depending on the Figma plan and seat. Try again after that.`
+          : "Figma is rate-limiting requests right now. Try again in a minute.",
       unavailable: "Figma didn't respond properly. Try again in a minute.",
     }[kind];
-    super("figma", kind, userMessage, `HTTP ${status}: ${body.slice(0, 300)}`);
+    super("figma", kind, userMessage, `HTTP ${status}${retryAfter !== null ? ` retry-after ${retryAfter}s` : ""}: ${body.slice(0, 300)}`);
   }
 }
 
@@ -284,10 +298,14 @@ export const figmaAdapter: DesignAdapter = {
     const out: Record<string, string> = {};
     for (let i = 0; i < externalIds.length; i += 50) {
       const ids = externalIds.slice(i, i + 50).join(",");
-      const res = await figmaFetch(
-        creds,
-        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(ids)}&format=png&scale=0.5`,
-      );
+      let res: Response;
+      try {
+        res = await figmaFetch(creds, `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(ids)}&format=png&scale=0.5`);
+      } catch (e) {
+        // Pictures are extra: keep what we have rather than spend more of the rate limit.
+        if (Object.keys(out).length) return out;
+        throw e;
+      }
       const body = (await res.json()) as { images?: Record<string, string | null> };
       for (const [id, url] of Object.entries(body.images ?? {})) if (url) out[id] = url;
     }

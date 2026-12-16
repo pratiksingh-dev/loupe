@@ -5,8 +5,8 @@ import { getCredentials, type ServiceDeps } from "./integrations.js";
 import { UserFacingError } from "./errors.js";
 import { BOARD_KEY } from "./flows.js";
 
-/** Screens per file that get a picture on each sync (Figma renders 50 per request). */
-const MAX_THUMBNAILS = 400;
+/** Screens per file that get a picture on each sync (Figma renders 50 per request: 2 requests). */
+const MAX_THUMBNAILS = 100;
 
 /** Sample files made by Loupe itself (no design tool behind them). */
 export const DEMO_FILE_PREFIX = "LoupeDemo";
@@ -75,8 +75,8 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
     const creds = await getCredentials(deps, src.integrationId, orgId);
     const snap = await adapter.getSnapshot(creds, src.externalKey);
 
-    // Thumbnails for the screens people can pick, best effort and capped to keep API calls
-    // small: prototype flow screens first, then screens shown in flows built in Loupe, then the rest.
+    // Thumbnails, best effort and capped to keep API calls few: prototype flow screens first,
+    // then screens shown in flows built in Loupe. Other screens keep the picture they have.
     const used = await db
       .selectDistinct({ externalId: schema.designNodes.externalId })
       .from(schema.designNodes)
@@ -92,9 +92,8 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
           ),
         ),
       );
-    const thumbIds = [
-      ...new Set([...snap.flows.flatMap((f) => f.frameExternalIds), ...used.map((u) => u.externalId), ...snap.frames.map((f) => f.externalId)]),
-    ].slice(0, MAX_THUMBNAILS);
+    // Figma's image API is rate-limited per account: only screens people see in flows.
+    const thumbIds = [...new Set([...snap.flows.flatMap((f) => f.frameExternalIds), ...used.map((u) => u.externalId)])].slice(0, MAX_THUMBNAILS);
     const thumbs = thumbIds.length
       ? await adapter.getThumbnails(creds, src.externalKey, thumbIds).catch(() => ({}) as Record<string, string>)
       : {};

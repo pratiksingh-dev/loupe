@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { IntegrationError } from "../types.js";
-import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, readingOrder, type FigmaFile, type FigmaNode } from "./figma.js";
+import { FigmaApiError, figmaAdapter, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, readingOrder, type FigmaFile, type FigmaNode } from "./figma.js";
 
 const file: FigmaFile = {
   name: "Checkout",
@@ -195,5 +195,39 @@ describe("FigmaApiError", () => {
     expect(e).toBeInstanceOf(IntegrationError);
     expect(e.kind).toBe(kind);
     expect(e.userMessage).not.toContain("HTTP");
+  });
+
+  it("says how long Figma asked to wait", () => {
+    expect(new FigmaApiError(429, "", 30).userMessage).toContain("in a minute");
+    expect(new FigmaApiError(429, "", 2 * 3600).userMessage).toContain("about 2 hours");
+    expect(new FigmaApiError(429, "", 4 * 86400).userMessage).toContain("about 4 days");
+  });
+});
+
+describe("figma requests under a rate limit", () => {
+  const creds = { accessToken: "tok" };
+  const respond = (status: number, headers: Record<string, string> = {}, body = "{}") => new Response(body, { status, headers });
+
+  it("doesn't retry when Figma asks for a long wait, and reports it", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => (calls++, respond(429, { "retry-after": "3600" })));
+    const err = await figmaAdapter.getSnapshot(creds, "KEY").catch((e) => e);
+    vi.unstubAllGlobals();
+    expect(calls).toBe(1);
+    expect(err.kind).toBe("rate_limit");
+    expect(err.userMessage).toContain("about 60 minutes");
+  });
+
+  it("stops asking for pictures once rate-limited, keeping the ones it got", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (u: string) => {
+      urls.push(u);
+      return urls.length === 1 ? respond(200, {}, JSON.stringify({ images: { "1:1": "https://img/1" } })) : respond(429, { "retry-after": "600" });
+    });
+    const ids = Array.from({ length: 120 }, (_, i) => `1:${i + 1}`);
+    const thumbs = await figmaAdapter.getThumbnails(creds, "KEY", ids);
+    vi.unstubAllGlobals();
+    expect(thumbs).toEqual({ "1:1": "https://img/1" });
+    expect(urls).toHaveLength(2);
   });
 });
