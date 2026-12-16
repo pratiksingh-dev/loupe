@@ -19,7 +19,7 @@ export async function stepChoices(db: Db, orgId: string): Promise<StepChoice[]> 
   const flows = await db
     .select({ id: schema.flows.id, name: schema.flows.name, startNodeId: schema.flows.startNodeId, graph: schema.flows.graph })
     .from(schema.flows)
-    .where(eq(schema.flows.orgId, orgId))
+    .where(and(eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt), isNull(schema.flows.archivedAt)))
     .orderBy(asc(schema.flows.name));
   const nodes = await db
     .select({ id: schema.designNodes.id, name: schema.designNodes.name })

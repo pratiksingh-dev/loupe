@@ -357,7 +357,7 @@ export async function flowSummaries(db: Db, orgId: string, days = 30): Promise<R
   const flows = await db
     .select({ id: schema.flows.id, startNodeId: schema.flows.startNodeId, graph: schema.flows.graph })
     .from(schema.flows)
-    .where(eq(schema.flows.orgId, orgId));
+    .where(and(eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt), isNull(schema.flows.archivedAt)));
   const mains = flows.map((f) => ({ id: f.id, main: mainPathOf(f.startNodeId, f.graph as Graph) }));
   const surfaceOf = await nodeSurfaces(db, orgId, [...new Set(mains.flatMap((m) => m.main))]);
   if (!surfaceOf.size) return {};
@@ -601,6 +601,8 @@ export async function syncDueSheets(deps: ServiceDeps, everyMs = 6 * 3600_000) {
         eq(schema.metricImports.source, "sheets"),
         eq(schema.metricImports.status, "done"),
         eq(schema.metricImports.autoSync, true),
+        isNull(schema.flows.archivedAt),
+        isNull(schema.flows.deletedAt),
         lte(schema.metricImports.appliedAt, new Date(Date.now() - everyMs)),
       ),
     )

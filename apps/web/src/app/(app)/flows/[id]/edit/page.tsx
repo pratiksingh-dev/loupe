@@ -21,6 +21,7 @@ import { ConfirmSubmit, SubmitButton } from "@/components/client";
 import { FigmaSelect } from "@/components/figma-select";
 import {
   addFlowStepAction,
+  archiveFlowAction,
   deleteFlowAction,
   moveFlowStepAction,
   removeFlowStepAction,
@@ -323,12 +324,24 @@ export default async function EditFlowPage({ params }: { params: Promise<{ id: s
           </Card>
 
           <Card className="p-4">
-            <h3 className="text-sm font-semibold text-danger">Delete flow</h3>
-            <p className="mt-1 text-xs text-muted">Its numbers, ideas and notes stay with the steps' names.</p>
-            <form action={deleteFlowAction} className="mt-3">
-              {hidden()}
-              <ConfirmSubmit message={`Delete “${flow.name}”? This can't be undone.`} variant="danger" size="sm" label={<><Trash2 className="size-3.5" /> Delete flow</>} />
-            </form>
+            <h3 className="text-sm font-semibold">Archive or delete</h3>
+            <p className="mt-1 text-xs text-muted">
+              Archiving hides the flow and keeps everything, so you can restore it. Deleting removes its steps, states and A/B tests; numbers, ideas and notes stay with the
+              steps&apos; names.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <form action={archiveFlowAction}>
+                {hidden()}
+                <input type="hidden" name="archived" value={flow.archivedAt ? "0" : "1"} />
+                <SubmitButton variant="secondary" size="sm" pendingText="Saving…">
+                  {flow.archivedAt ? "Restore flow" : "Archive flow"}
+                </SubmitButton>
+              </form>
+              <form action={deleteFlowAction}>
+                {hidden()}
+                <ConfirmSubmit message={`Delete “${flow.name}”? This can't be undone.`} variant="danger" size="sm" label={<><Trash2 className="size-3.5" /> Delete flow</>} />
+              </form>
+            </div>
           </Card>
         </aside>
       </div>

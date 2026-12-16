@@ -97,6 +97,7 @@ export interface FlowSummary {
   screens: number;
   branches: number;
   preview: FlowStep[];
+  archivedAt: string | null;
 }
 export interface FlowDetail extends Omit<FlowSummary, "preview"> {
   steps: FlowStep[];

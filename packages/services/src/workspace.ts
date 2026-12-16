@@ -251,6 +251,8 @@ export async function workspaceOverview(db: Db, orgId: string) {
     figmaConnected: !!figma,
     integrations: await count(schema.integrations),
     files: await count(schema.designSources),
-    flows: await count(schema.flows),
+    flows: Number(
+      (await db.select({ n: sql<number>`count(*)::int` }).from(schema.flows).where(and(eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt), isNull(schema.flows.archivedAt))))[0]?.n ?? 0,
+    ),
   };
 }

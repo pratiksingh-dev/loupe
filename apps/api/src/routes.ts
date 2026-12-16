@@ -11,7 +11,8 @@ import {
   createExperiment,
   createFlow,
   deleteExperiment,
-  deleteFlow,
+  removeFlow,
+  setFlowArchived,
   listExperiments,
   listFigmaScreens,
   moveStep,
@@ -387,10 +388,19 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     return { ok: true };
   });
 
+  r.post("/v1/flows/:id/archive", async (req) => {
+    need(req, "editor");
+    const flow = await loadFlow(req, (req.params as { id: string }).id);
+    const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
+    await setFlowArchived(db(), orgId(req), flow.id, archived);
+    await log(req, `${archived ? "archived" : "restored"} the flow ${flow.name}`, `/flows/${flow.id}`);
+    return { ok: true };
+  });
+
   r.delete("/v1/flows/:id", async (req) => {
     need(req, "editor");
     const flow = await loadFlow(req, (req.params as { id: string }).id);
-    const gone = await deleteFlow(db(), orgId(req), flow.id);
+    const gone = await removeFlow(db(), orgId(req), flow.id);
     await log(req, `deleted the flow ${gone.name}`, "/flows");
     return { ok: true };
   });

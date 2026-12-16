@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { schema } from "@loupe/db";
 import { IntegrationError, type DesignAdapter } from "@loupe/connectors";
 import { getCredentials, type ServiceDeps } from "./integrations.js";
@@ -198,7 +198,7 @@ export async function getDesignSource(deps: Pick<ServiceDeps, "db">, sourceId: s
   const flowRows = await db
     .select()
     .from(schema.flows)
-    .where(eq(schema.flows.sourceId, source.id))
+    .where(and(eq(schema.flows.sourceId, source.id), isNull(schema.flows.deletedAt)))
     .orderBy(asc(schema.flows.name));
   const graphs = flowRows.map((f) => f.graph as { nodeIds: string[]; edges: FlowView["edges"] });
   const allNodeIds = [...new Set(graphs.flatMap((g) => g.nodeIds))];

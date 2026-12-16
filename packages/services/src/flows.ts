@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { randomUUID } from "node:crypto";
 import { schema, type Db } from "@loupe/db";
@@ -35,6 +35,7 @@ export interface FlowSummary {
   screens: number;
   branches: number;
   preview: FlowStep[]; // first few steps for the card
+  archivedAt: Date | null;
 }
 
 export interface FlowDetail extends Omit<FlowSummary, "preview"> {
@@ -112,7 +113,7 @@ export async function listFlows(db: Db, orgId: string, previewSize = 4): Promise
     .select({ flow: schema.flows, source: schema.designSources })
     .from(schema.flows)
     .innerJoin(schema.designSources, eq(schema.designSources.id, schema.flows.sourceId))
-    .where(eq(schema.flows.orgId, orgId))
+    .where(and(eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt)))
     .orderBy(desc(schema.designSources.lastSyncedAt), asc(schema.flows.name));
 
   const graphs = rows.map((r) => r.flow.graph as Graph);
@@ -134,6 +135,7 @@ export async function listFlows(db: Db, orgId: string, previewSize = 4): Promise
       screens: g.nodeIds.length,
       branches: branchesOf(g),
       preview: order(i).slice(0, previewSize).map((id) => byId.get(id)).filter((s): s is FlowStep => !!s),
+      archivedAt: flow.archivedAt,
     };
   });
 }
@@ -143,7 +145,7 @@ export async function getFlow(db: Db, orgId: string, flowId: string): Promise<Fl
     .select({ flow: schema.flows, source: schema.designSources })
     .from(schema.flows)
     .innerJoin(schema.designSources, eq(schema.designSources.id, schema.flows.sourceId))
-    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId)));
+    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt)));
   if (!row) return undefined;
   const g = row.flow.graph as Graph;
   const byId = await nodesById(db, g.nodeIds);
@@ -162,7 +164,18 @@ export async function getFlow(db: Db, orgId: string, flowId: string): Promise<Fl
     branches: branchesOf(g),
     steps: g.nodeIds.map((id) => byId.get(id)).filter((s): s is FlowStep => !!s),
     edges: g.edges,
+    archivedAt: row.flow.archivedAt,
   };
+}
+
+/** Archive (hide from lists, keep everything) or restore a flow. */
+export async function setFlowArchived(db: Db, orgId: string, flowId: string, archived: boolean) {
+  const [row] = await db
+    .update(schema.flows)
+    .set({ archivedAt: archived ? new Date() : null })
+    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt)))
+    .returning({ name: schema.flows.name });
+  return row;
 }
 
 export async function deleteDesignSource(db: Db, orgId: string, sourceId: string) {

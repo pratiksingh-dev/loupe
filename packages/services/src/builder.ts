@@ -57,7 +57,7 @@ async function builtFlow(db: Db, orgId: string, flowId: string) {
     .select({ flow: schema.flows, key: schema.designSources.externalKey })
     .from(schema.flows)
     .innerJoin(schema.designSources, eq(schema.designSources.id, schema.flows.sourceId))
-    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId)));
+    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt)));
   if (!row) throw new UserFacingError("Flow not found");
   if (row.key !== BOARD_KEY) throw new UserFacingError("This flow comes from a Figma file. Make an editable copy to change its steps.");
   const g = row.flow.graph as Graph;
@@ -159,6 +159,25 @@ export async function updateFlow(db: Db, orgId: string, flowId: string, input: {
 }
 
 /** Delete a flow built in Loupe. Its steps' numbers stay on their surfaces. */
+/**
+ * Delete a flow. A flow built in Loupe is removed with its own steps (numbers stay on their screens).
+ * A Figma flow is hidden for good: a marker stays so re-syncing the file doesn't bring it back.
+ */
+export async function removeFlow(db: Db, orgId: string, flowId: string) {
+  const [row] = await db
+    .select({ name: schema.flows.name, key: schema.designSources.externalKey })
+    .from(schema.flows)
+    .innerJoin(schema.designSources, eq(schema.designSources.id, schema.flows.sourceId))
+    .where(and(eq(schema.flows.id, flowId), eq(schema.flows.orgId, orgId), isNull(schema.flows.deletedAt)));
+  if (!row) throw new UserFacingError("Flow not found");
+  if (row.key === BOARD_KEY) return deleteFlow(db, orgId, flowId);
+  await db.update(schema.flows).set({ deletedAt: new Date(), archivedAt: null }).where(eq(schema.flows.id, flowId));
+  await db.delete(schema.flowPaths).where(eq(schema.flowPaths.flowId, flowId));
+  await db.delete(schema.experiments).where(eq(schema.experiments.flowId, flowId));
+  await db.update(schema.metricImports).set({ autoSync: false }).where(eq(schema.metricImports.flowId, flowId));
+  return { name: row.name };
+}
+
 export async function deleteFlow(db: Db, orgId: string, flowId: string) {
   const { flow, graph } = await builtFlow(db, orgId, flowId);
   await db.delete(schema.flows).where(eq(schema.flows.id, flow.id));

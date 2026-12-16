@@ -297,7 +297,12 @@ export async function buildApp(deps: AppDeps = {}) {
     });
 
     /* flows */
-    r.get("/v1/flows", async (req) => ({ flows: await listFlows(services().db, req.ctx.workspace.orgId) }));
+    /** Active flows, or the archived ones with ?archived=1; archivedCount feeds the "Archived" link. */
+    r.get("/v1/flows", async (req) => {
+      const archived = (req.query as { archived?: string }).archived === "1";
+      const all = await listFlows(services().db, req.ctx.workspace.orgId);
+      return { flows: all.filter((f) => !!f.archivedAt === archived), archivedCount: all.filter((f) => f.archivedAt).length };
+    });
 
     r.get("/v1/flows/:id", async (req) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(req.params);

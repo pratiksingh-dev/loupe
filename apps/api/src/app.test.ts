@@ -154,12 +154,29 @@ describe("api with database", () => {
     const detail = await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(ada.cookie) });
     expect(detail.json().flow.steps.map((s: { name: string }) => s.name)).toEqual(["Welcome", "Sign up"]);
 
+    // Archive hides a flow from the list; restore brings it back.
+    const flowUrl = `/v1/flows/${flows[0].id}`;
+    expect((await app.inject({ method: "POST", url: `${flowUrl}/archive`, headers: as(ada.cookie), payload: { archived: true } })).statusCode).toBe(200);
+    const listed = (await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json();
+    expect(listed).toMatchObject({ flows: [], archivedCount: 1 });
+    expect((await app.inject({ method: "GET", url: "/v1/flows?archived=1", headers: as(ada.cookie) })).json().flows[0].archivedAt).toBeTruthy();
+    expect((await app.inject({ method: "GET", url: flowUrl, headers: as(ada.cookie) })).statusCode).toBe(200);
+    await app.inject({ method: "POST", url: `${flowUrl}/archive`, headers: as(ada.cookie), payload: { archived: false } });
+    expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows).toHaveLength(1);
+
     // A second user sees none of it and can't reach it by id.
     const bob = await signUp("bob@test.dev", "Bob Builder");
     expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(bob.cookie) })).json().flows).toEqual([]);
     expect((await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(bob.cookie) })).statusCode).toBe(404);
     const srcId = (await app.inject({ method: "GET", url: "/v1/design-sources", headers: as(ada.cookie) })).json().sources[0].id;
     expect((await app.inject({ method: "DELETE", url: `/v1/design-sources/${srcId}`, headers: as(bob.cookie) })).statusCode).toBe(404);
+
+    // Deleting a Figma flow keeps it gone after the file is synced again.
+    expect((await app.inject({ method: "DELETE", url: flowUrl, headers: as(bob.cookie) })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: flowUrl, headers: as(ada.cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: flowUrl, headers: as(ada.cookie) })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: `/v1/design-sources/${srcId}/sync`, headers: as(ada.cookie) })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json()).toMatchObject({ flows: [], archivedCount: 0 });
 
     // Owner can delete their file.
     expect((await app.inject({ method: "DELETE", url: `/v1/design-sources/${srcId}`, headers: as(ada.cookie) })).statusCode).toBe(200);

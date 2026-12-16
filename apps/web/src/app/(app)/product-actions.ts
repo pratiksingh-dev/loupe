@@ -391,7 +391,18 @@ export async function updateFlowAction(formData: FormData) {
 
 export async function deleteFlowAction(formData: FormData) {
   const flowId = str(formData, "flowId");
-  await run(`/flows/${flowId}/edit`, () => post(`/v1/flows/${flowId}`, undefined, "DELETE"), "Flow deleted.", () => "/flows");
+  await run(safeBack(str(formData, "back"), `/flows/${flowId}`), () => post(`/v1/flows/${flowId}`, undefined, "DELETE"), "Flow deleted.", () => "/flows");
+}
+
+export async function archiveFlowAction(formData: FormData) {
+  const flowId = str(formData, "flowId");
+  const archived = str(formData, "archived") === "1";
+  await run(
+    safeBack(str(formData, "back"), `/flows/${flowId}`),
+    () => post(`/v1/flows/${flowId}/archive`, { archived }),
+    archived ? "Flow archived. Find it under Flows → Archived." : "Flow restored.",
+    () => (archived ? "/flows" : `/flows/${flowId}`),
+  );
 }
 
 export async function addFlowStepAction(formData: FormData) {

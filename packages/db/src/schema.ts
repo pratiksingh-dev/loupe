@@ -81,6 +81,10 @@ export const flows = pgTable("flows", {
   graph: jsonb("graph").notNull(),
   /** Groups flows on the Flows page (e.g. Onboarding, Payments). */
   area: text("area"),
+  /** Archived flows leave the Flows page and Home but keep everything; they can be restored. */
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+  /** A Figma flow someone deleted: kept as a marker so re-syncing the file doesn't bring it back. */
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, (t) => [index("flows_source").on(t.sourceId)]);
 
 /** The stable pivot between design and production. */

@@ -96,11 +96,13 @@ export function ConfirmSubmit({
   label,
   variant = "danger",
   size = "md",
+  className,
 }: {
   message: string;
   label: ReactNode;
   variant?: "primary" | "secondary" | "ghost" | "danger";
   size?: "sm" | "md" | "lg";
+  className?: string;
 }) {
   const { pending } = useFormStatus();
   return (
@@ -110,7 +112,7 @@ export function ConfirmSubmit({
       onClick={(e) => {
         if (!window.confirm(message)) e.preventDefault();
       }}
-      className={buttonClass(variant, size)}
+      className={buttonClass(variant, size, className)}
     >
       {pending ? <Loader2 className="size-4 animate-spin" /> : label}
     </button>

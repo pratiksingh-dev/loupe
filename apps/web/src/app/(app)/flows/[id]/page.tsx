@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   ArrowRight,
   BarChart3,
@@ -34,9 +36,10 @@ import {
 import { Badge, ButtonLink, Card, ScreenThumb, buttonClass } from "@/components/ui";
 import { SubmitButton } from "@/components/client";
 import { Comments } from "@/components/comments";
+import { FlowMenu } from "@/components/flow-menu";
 import { Delta, ShareBar, TrendChart, fmtDay, fmtMonth, fmtNum, fmtPct, platformName } from "@/components/numbers";
 import { resyncFile } from "../../actions";
-import { addDemoAction, copyFlowAction, setAutoSyncAction, syncSheetAction, syncTableauAction } from "../../product-actions";
+import { addDemoAction, archiveFlowAction, copyFlowAction, setAutoSyncAction, syncSheetAction, syncTableauAction } from "../../product-actions";
 import { cn, timeAgo } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Flow" };
@@ -99,8 +102,8 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
 
   return (
     <>
-      <Link href="/flows" className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
-        <ArrowLeft className="size-4" /> All flows
+      <Link href={flow.archivedAt ? "/flows?archived=1" : "/flows"} className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
+        <ArrowLeft className="size-4" /> {flow.archivedAt ? "Archived flows" : "All flows"}
       </Link>
 
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
@@ -163,8 +166,27 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
               </SubmitButton>
             </form>
           )}
+          {editor && <FlowMenu flow={flow} back={back} />}
         </div>
       </div>
+
+      {flow.archivedAt && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-4 py-3 text-sm">
+          <span className="flex items-center gap-2">
+            <Archive className="size-4 text-muted" /> Archived {timeAgo(flow.archivedAt)}. It&apos;s hidden from Flows and Home, and its sheet doesn&apos;t auto-sync.
+          </span>
+          {editor && (
+            <form action={archiveFlowAction}>
+              <input type="hidden" name="flowId" value={flow.id} />
+              <input type="hidden" name="back" value={back} />
+              <input type="hidden" name="archived" value="0" />
+              <SubmitButton size="sm" variant="secondary" pendingText="Restoring…">
+                <ArchiveRestore className="size-4" /> Restore
+              </SubmitButton>
+            </form>
+          )}
+        </div>
+      )}
 
       {/* Path and period */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
