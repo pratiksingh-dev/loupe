@@ -237,6 +237,8 @@ export interface FigmaScreen {
   thumbnailUrl: string | null;
   sourceId: string;
   sourceName: string;
+  /** Place on the canvas; null until the file is synced again. */
+  position?: number | null;
 }
 export interface VariantResult {
   key: string;

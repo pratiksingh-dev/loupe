@@ -34,12 +34,22 @@ export async function listFigmaScreens(db: Db, orgId: string) {
       thumbnailUrl: schema.designNodes.thumbnailUrl,
       sourceId: schema.designSources.id,
       sourceName: schema.designSources.name,
+      /** Null until the file is synced again: its screens then can't be put in canvas order. */
+      position: schema.designNodes.position,
     })
     .from(schema.designNodes)
     .innerJoin(schema.designSources, eq(schema.designSources.id, schema.designNodes.sourceId))
     .where(and(eq(schema.designNodes.orgId, orgId), ne(schema.designSources.externalKey, BOARD_KEY)))
-    // Canvas reading order within a file (left to right along a section), then by name.
-    .orderBy(asc(schema.designSources.name), sql`${schema.designNodes.position} asc nulls last`, asc(schema.designNodes.pageName), asc(schema.designNodes.name));
+    // One file at a time (a copy or branch of a file has the same name), each in canvas reading
+    // order: left to right along a section. Screens not synced since then follow, by name.
+    .orderBy(
+      asc(schema.designSources.name),
+      asc(schema.designSources.createdAt),
+      asc(schema.designSources.id),
+      sql`${schema.designNodes.position} asc nulls last`,
+      asc(schema.designNodes.pageName),
+      asc(schema.designNodes.name),
+    );
 }
 
 async function checkFigmaNode(db: Db, orgId: string, nodeId: string | null | undefined) {

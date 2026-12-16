@@ -46,8 +46,10 @@ const SCREEN_TYPES = new Set(["FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE"]
 const CONTAINER_TYPES = new Set(["SECTION", "GROUP"]);
 
 /**
- * Reading order on the canvas: rows top to bottom (frames whose tops are close share a row),
- * left to right within a row. Frames without a position keep their layer order at the end.
+ * Reading order on the canvas: rows top to bottom, left to right within a row. A frame is in
+ * the current row when it starts above the bottom of every frame already in it, so screens of
+ * different heights share a row whether they're aligned at the top, middle or bottom.
+ * Frames without a position keep their layer order at the end.
  */
 export function readingOrder(nodes: FigmaNode[]): FigmaNode[] {
   const placed = nodes.filter((n) => n.absoluteBoundingBox);
@@ -55,19 +57,16 @@ export function readingOrder(nodes: FigmaNode[]): FigmaNode[] {
   const box = (n: FigmaNode) => n.absoluteBoundingBox!;
   const byTop = [...placed].sort((a, b) => box(a).y - box(b).y || box(a).x - box(b).x);
   const rows: FigmaNode[][] = [];
-  let rowTop = 0;
-  let rowHeight = 0;
+  let rowBottom = -Infinity;
   for (const n of byTop) {
     const b = box(n);
     const row = rows[rows.length - 1];
-    // Same row when it starts within the top half of the row's shortest frame.
-    if (row && b.y < rowTop + Math.max(rowHeight, 1) / 2) {
+    if (row && b.y < rowBottom) {
       row.push(n);
-      rowHeight = Math.min(rowHeight, b.height);
+      rowBottom = Math.min(rowBottom, b.y + Math.max(b.height, 1));
     } else {
       rows.push([n]);
-      rowTop = b.y;
-      rowHeight = b.height;
+      rowBottom = b.y + Math.max(b.height, 1);
     }
   }
   return [...rows.flatMap((r) => r.sort((a, b) => box(a).x - box(b).x)), ...rest];

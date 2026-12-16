@@ -133,11 +133,20 @@ function ScreenPicker({ screens }: { screens: FigmaScreen[] }) {
   const [query, setQuery] = useState("");
   const [nextKey, setNextKey] = useState(1);
   const q = query.trim().toLowerCase();
-  const groups = new Map<string, FigmaScreen[]>();
+  // Group by file and page. A copy or branch of a file has the same name: number those apart.
+  const fileLabel = new Map<string, string>();
+  for (const s of screens) {
+    if (fileLabel.has(s.sourceId)) continue;
+    const n = [...fileLabel.keys()].filter((id) => screens.find((x) => x.sourceId === id)?.sourceName === s.sourceName).length;
+    fileLabel.set(s.sourceId, n ? `${s.sourceName} (${n + 1})` : s.sourceName);
+  }
+  const groups = new Map<string, { label: string; list: FigmaScreen[] }>();
   for (const s of screens) {
     if (q && !`${s.name} ${s.pageName ?? ""} ${s.sourceName}`.toLowerCase().includes(q)) continue;
-    const g = `${s.sourceName}${s.pageName ? ` · ${s.pageName}` : ""}`;
-    groups.set(g, [...(groups.get(g) ?? []), s]);
+    const key = `${s.sourceId}\u0000${s.pageName ?? ""}`;
+    const g = groups.get(key) ?? { label: `${fileLabel.get(s.sourceId)}${s.pageName ? ` · ${s.pageName}` : ""}`, list: [] };
+    g.list.push(s);
+    groups.set(key, g);
   }
   const add = (...list: FigmaScreen[]) => {
     setPicked((p) => [...p, ...list.map((screen, i) => ({ key: nextKey + i, screen, name: screen.name }))]);
@@ -163,10 +172,15 @@ function ScreenPicker({ screens }: { screens: FigmaScreen[] }) {
         </div>
         <div className="mt-2 max-h-72 overflow-y-auto rounded-xl border border-border px-2 pb-2">
           {groups.size === 0 && <p className="px-1 py-3 text-center text-sm text-muted">No screens match.</p>}
-          {[...groups.entries()].map(([g, list]) => (
-            <div key={g} className="mb-2 last:mb-0">
+          {[...groups.entries()].map(([key, { label: g, list }]) => (
+            <div key={key} className="mb-2 last:mb-0">
               <div className="sticky top-0 z-10 -mx-2 flex items-center gap-2 bg-surface px-3 pb-1.5 pt-1 text-xs font-medium text-muted">
-                <span className="min-w-0 flex-1 truncate">{g}</span>
+                <span className="min-w-0 flex-1 truncate" title={g}>
+                  {g}
+                  {list.some((x) => x.position == null) && (
+                    <span className="ml-1.5 font-normal text-warning">· sync this file in Files to get canvas order</span>
+                  )}
+                </span>
                 <button
                   type="button"
                   onClick={() => add(...list)}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { IntegrationError } from "../types.js";
-import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, type FigmaFile, type FigmaNode } from "./figma.js";
+import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, readingOrder, type FigmaFile, type FigmaNode } from "./figma.js";
 
 const file: FigmaFile = {
   name: "Checkout",
@@ -115,6 +115,14 @@ describe("figma parser", () => {
       },
     };
     expect(parseFrames(page).map((f) => f.externalId)).toEqual(["A", "B", "C", "next-row"]);
+  });
+
+  it("keeps a row together when screens are centred or bottom-aligned", () => {
+    const at = (id: string, x: number, y: number, height: number): FigmaNode => ({ id, name: id, type: "FRAME", absoluteBoundingBox: { x, y, width: 360, height } });
+    const centred = [at("1", 0, 600, 800), at("2", 400, 0, 2000), at("3", 800, 600, 800), at("4", 1200, 300, 1400), at("5", 1600, 600, 800)];
+    const bottom = [at("1", 0, 1200, 800), at("2", 400, 0, 2000), at("3", 800, 1200, 800)];
+    expect(readingOrder(centred.reverse()).map((n) => n.id)).toEqual(["1", "2", "3", "4", "5"]);
+    expect(readingOrder(bottom).map((n) => n.id)).toEqual(["1", "2", "3"]);
   });
 
   it("builds a flow graph from starting points", () => {

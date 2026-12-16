@@ -153,6 +153,19 @@ describe("api with database", () => {
     // Screens are listed in the file's canvas order ("Welcome" before "Sign up"), not by name.
     const screens = (await app.inject({ method: "GET", url: "/v1/figma-screens", headers: as(ada.cookie) })).json().screens;
     expect(screens.map((x: { name: string }) => x.name)).toEqual(["Welcome", "Sign up"]);
+    // A copy of the file (same name, another key) is listed after it, not mixed in.
+    const copy = await app.inject({
+      method: "POST",
+      url: "/v1/design-sources",
+      headers: as(ada.cookie),
+      payload: { file: "https://www.figma.com/design/CoPy00000000/Onboarding" },
+    });
+    expect(copy.statusCode).toBe(200);
+    const both = (await app.inject({ method: "GET", url: "/v1/figma-screens", headers: as(ada.cookie) })).json().screens;
+    expect(both.map((x: { name: string }) => x.name)).toEqual(["Welcome", "Sign up", "Welcome", "Sign up"]);
+    expect(new Set(both.slice(0, 2).map((x: { sourceId: string }) => x.sourceId)).size).toBe(1);
+    expect(both[2].sourceId).toBe(copy.json().source.id);
+    await app.inject({ method: "DELETE", url: `/v1/design-sources/${copy.json().source.id}`, headers: as(ada.cookie) });
     expect(flows[0]).toMatchObject({ name: "Onboarding", screens: 2, source: { name: "Onboarding" } });
     const detail = await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(ada.cookie) });
     expect(detail.json().flow.steps.map((s: { name: string }) => s.name)).toEqual(["Welcome", "Sign up"]);
