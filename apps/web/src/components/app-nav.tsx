@@ -28,7 +28,7 @@ export function AppNav({ me }: { me: Me }) {
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-screen flex-col border-r border-border bg-surface px-3 py-5 md:flex">
+      <aside className="sticky top-0 hidden h-screen min-w-0 flex-col border-r border-border bg-surface px-3 py-5 md:flex">
         <Link href="/home" className="px-2.5">
           <Logo />
         </Link>
@@ -52,8 +52,8 @@ export function AppNav({ me }: { me: Me }) {
             </Link>
           ))}
         </nav>
-        <div className="mt-auto grid gap-3">
-          <ThemeToggle className="self-start" />
+        <div className="mt-auto grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+          <ThemeToggle className="flex w-full" />
           <UserMenu me={me} />
         </div>
       </aside>
@@ -124,7 +124,7 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
               <span className="block truncate text-sm font-medium">{me.user.name}</span>
               <span className="block truncate text-xs text-muted">{me.user.email}</span>
             </span>
-            <ChevronsUpDown className="size-4 text-muted" />
+            <ChevronsUpDown className="size-4 shrink-0 text-muted" />
           </>
         )}
       </button>

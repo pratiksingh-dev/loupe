@@ -78,7 +78,7 @@ export function ThemeToggle({ className }: { className?: string }) {
             title={label}
             onClick={() => setTheme(id)}
             className={cn(
-              "flex size-8 items-center justify-center rounded-[10px] transition",
+              "flex h-8 min-w-8 flex-1 items-center justify-center rounded-[10px] transition",
               active ? "bg-surface-2 text-fg" : "text-muted hover:text-fg",
             )}
           >
