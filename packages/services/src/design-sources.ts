@@ -117,8 +117,9 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
         const rows = await tx
           .insert(schema.designNodes)
           .values(
-            batch.map((f) => ({
+            batch.map((f, j) => ({
               orgId,
+              position: i + j,
               sourceId: src.id,
               externalId: f.externalId,
               name: f.name,
@@ -133,6 +134,7 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
               name: sqlExcluded("name"),
               pageName: sqlExcluded("page_name"),
               version: sqlExcluded("version"),
+              position: sqlExcluded("position"),
               // Keep the last picture when this sync didn't fetch one.
               thumbnailUrl: sql`coalesce(excluded.thumbnail_url, ${schema.designNodes.thumbnailUrl})`,
             },

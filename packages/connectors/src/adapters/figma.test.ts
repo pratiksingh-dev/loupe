@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { IntegrationError } from "../types.js";
-import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, type FigmaFile } from "./figma.js";
+import { FigmaApiError, figmaOAuth, parseFigmaFileKey, parseFlows, parseFrames, type FigmaFile, type FigmaNode } from "./figma.js";
 
 const file: FigmaFile = {
   name: "Checkout",
@@ -85,6 +85,36 @@ describe("figma parser", () => {
       { externalId: "2:2", name: "Selfie", pageName: "Screens" },
     ]);
     expect(parseFlows(nested)[0]?.frameExternalIds).toEqual(["2:1", "2:2"]);
+  });
+
+  it("orders screens like the canvas: rows top to bottom, left to right", () => {
+    const at = (id: string, x: number, y: number, height = 800): FigmaNode => ({ id, name: id, type: "FRAME", absoluteBoundingBox: { x, y, width: 360, height } });
+    const page: FigmaFile = {
+      name: "Loan",
+      document: {
+        id: "0:0",
+        name: "Document",
+        type: "DOCUMENT",
+        children: [
+          {
+            id: "0:1",
+            name: "Android",
+            type: "CANVAS",
+            children: [
+              {
+                id: "9:0",
+                name: "Signup to Disbursal",
+                type: "SECTION",
+                absoluteBoundingBox: { x: 0, y: 0, width: 5000, height: 3000 },
+                // Layer order is not canvas order; a tall screen and one a few px lower share the row.
+                children: [at("C", 900, 0, 1600), at("A", 100, 4), at("next-row", 50, 2000), at("B", 500, 0, 1400)],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(parseFrames(page).map((f) => f.externalId)).toEqual(["A", "B", "C", "next-row"]);
   });
 
   it("builds a flow graph from starting points", () => {

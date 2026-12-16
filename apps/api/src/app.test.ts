@@ -150,6 +150,9 @@ describe("api with database", () => {
 
     const flows = (await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows;
     expect(flows).toHaveLength(1);
+    // Screens are listed in the file's canvas order ("Welcome" before "Sign up"), not by name.
+    const screens = (await app.inject({ method: "GET", url: "/v1/figma-screens", headers: as(ada.cookie) })).json().screens;
+    expect(screens.map((x: { name: string }) => x.name)).toEqual(["Welcome", "Sign up"]);
     expect(flows[0]).toMatchObject({ name: "Onboarding", screens: 2, source: { name: "Onboarding" } });
     const detail = await app.inject({ method: "GET", url: `/v1/flows/${flows[0].id}`, headers: as(ada.cookie) });
     expect(detail.json().flow.steps.map((s: { name: string }) => s.name)).toEqual(["Welcome", "Sign up"]);

@@ -138,6 +138,7 @@ export async function createDemoData(db: Db, ws: Workspace, user: { id: string; 
           name: s.name,
           pageName: "Flows",
           version: "1",
+          position: fi * 100 + i,
           thumbnailUrl: placeholderScreen(s.name, s.kind === "error" ? 0 : hue, s.kind as "form"),
         })),
       )

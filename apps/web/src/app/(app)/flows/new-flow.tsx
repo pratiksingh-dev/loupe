@@ -139,9 +139,9 @@ function ScreenPicker({ screens }: { screens: FigmaScreen[] }) {
     const g = `${s.sourceName}${s.pageName ? ` · ${s.pageName}` : ""}`;
     groups.set(g, [...(groups.get(g) ?? []), s]);
   }
-  const add = (screen: FigmaScreen) => {
-    setPicked((p) => [...p, { key: nextKey, screen, name: screen.name }]);
-    setNextKey((k) => k + 1);
+  const add = (...list: FigmaScreen[]) => {
+    setPicked((p) => [...p, ...list.map((screen, i) => ({ key: nextKey + i, screen, name: screen.name }))]);
+    setNextKey((k) => k + list.length);
   };
   const move = (i: number, d: -1 | 1) =>
     setPicked((p) => {
@@ -165,7 +165,17 @@ function ScreenPicker({ screens }: { screens: FigmaScreen[] }) {
           {groups.size === 0 && <p className="px-1 py-3 text-center text-sm text-muted">No screens match.</p>}
           {[...groups.entries()].map(([g, list]) => (
             <div key={g} className="mb-2 last:mb-0">
-              <div className="sticky top-0 z-10 -mx-2 bg-surface px-3 pb-1.5 pt-1 text-xs font-medium text-muted">{g}</div>
+              <div className="sticky top-0 z-10 -mx-2 flex items-center gap-2 bg-surface px-3 pb-1.5 pt-1 text-xs font-medium text-muted">
+                <span className="min-w-0 flex-1 truncate">{g}</span>
+                <button
+                  type="button"
+                  onClick={() => add(...list)}
+                  title="Add every screen here as steps, left to right as on the canvas"
+                  className="shrink-0 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10"
+                >
+                  Add all {list.length}
+                </button>
+              </div>
               <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
                 {list.map((s) => {
                   const n = count(s.id);
@@ -194,7 +204,7 @@ function ScreenPicker({ screens }: { screens: FigmaScreen[] }) {
         <div className="mb-1.5 text-sm font-medium">Steps, in funnel order</div>
         {picked.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-sm text-muted">
-            Click screens above in the order people see them. Prototype links aren&apos;t needed.
+            Click screens above in the order people see them, or Add all to take a whole section left to right. Prototype links aren&apos;t needed.
           </p>
         ) : (
           <ol className="grid gap-1.5">

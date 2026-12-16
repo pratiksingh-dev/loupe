@@ -38,7 +38,8 @@ export async function listFigmaScreens(db: Db, orgId: string) {
     .from(schema.designNodes)
     .innerJoin(schema.designSources, eq(schema.designSources.id, schema.designNodes.sourceId))
     .where(and(eq(schema.designNodes.orgId, orgId), ne(schema.designSources.externalKey, BOARD_KEY)))
-    .orderBy(asc(schema.designSources.name), asc(schema.designNodes.pageName), asc(schema.designNodes.name));
+    // Canvas reading order within a file (left to right along a section), then by name.
+    .orderBy(asc(schema.designSources.name), sql`${schema.designNodes.position} asc nulls last`, asc(schema.designNodes.pageName), asc(schema.designNodes.name));
 }
 
 async function checkFigmaNode(db: Db, orgId: string, nodeId: string | null | undefined) {

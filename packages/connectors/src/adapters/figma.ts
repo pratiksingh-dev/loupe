@@ -20,6 +20,7 @@ export interface FigmaNode {
     actions?: ({ type?: string; destinationId?: string | null } | null)[];
   }[];
   flowStartingPoints?: { nodeId: string; name: string }[];
+  absoluteBoundingBox?: { x: number; y: number; width: number; height: number } | null;
 }
 export interface FigmaFile {
   version?: string;
@@ -45,13 +46,41 @@ const SCREEN_TYPES = new Set(["FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE"]
 const CONTAINER_TYPES = new Set(["SECTION", "GROUP"]);
 
 /**
+ * Reading order on the canvas: rows top to bottom (frames whose tops are close share a row),
+ * left to right within a row. Frames without a position keep their layer order at the end.
+ */
+export function readingOrder(nodes: FigmaNode[]): FigmaNode[] {
+  const placed = nodes.filter((n) => n.absoluteBoundingBox);
+  const rest = nodes.filter((n) => !n.absoluteBoundingBox);
+  const box = (n: FigmaNode) => n.absoluteBoundingBox!;
+  const byTop = [...placed].sort((a, b) => box(a).y - box(b).y || box(a).x - box(b).x);
+  const rows: FigmaNode[][] = [];
+  let rowTop = 0;
+  let rowHeight = 0;
+  for (const n of byTop) {
+    const b = box(n);
+    const row = rows[rows.length - 1];
+    // Same row when it starts within the top half of the row's shortest frame.
+    if (row && b.y < rowTop + Math.max(rowHeight, 1) / 2) {
+      row.push(n);
+      rowHeight = Math.min(rowHeight, b.height);
+    } else {
+      rows.push([n]);
+      rowTop = b.y;
+      rowHeight = b.height;
+    }
+  }
+  return [...rows.flatMap((r) => r.sort((a, b) => box(a).x - box(b).x)), ...rest];
+}
+
+/**
  * Every screen on a page: frames placed on the canvas, plus frames inside sections and groups
  * (at any depth). Screens nested in other frames are parts of a screen, not screens.
  */
 function pageScreens(page: FigmaNode): { node: FigmaNode; pageName: string }[] {
   const out: { node: FigmaNode; pageName: string }[] = [];
   const walk = (nodes: FigmaNode[] | undefined, trail: string[]) => {
-    for (const n of nodes ?? []) {
+    for (const n of readingOrder(nodes ?? [])) {
       if (SCREEN_TYPES.has(n.type)) out.push({ node: n, pageName: trail.join(" / ") });
       else if (CONTAINER_TYPES.has(n.type)) walk(n.children, n.type === "SECTION" ? [...trail, n.name] : trail);
     }
@@ -60,7 +89,7 @@ function pageScreens(page: FigmaNode): { node: FigmaNode; pageName: string }[] {
   return out;
 }
 
-/** Pure: extract every screen of a Figma file (page / section path as pageName). */
+/** Pure: extract every screen of a Figma file in reading order (page / section path as pageName). */
 export function parseFrames(file: FigmaFile): DesignFrameDTO[] {
   return (file.document.children ?? []).flatMap((page) =>
     pageScreens(page).map(({ node, pageName }) => ({ externalId: node.id, name: node.name, pageName })),

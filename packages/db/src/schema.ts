@@ -66,6 +66,8 @@ export const designNodes = pgTable("design_nodes", {
   /** File version this node was last seen in. History/versioning comes later. */
   version: text("version").notNull(),
   thumbnailUrl: text("thumbnail_url"),
+  /** Where the frame sits in its file, in reading order (page, then section rows left to right). */
+  position: integer("position"),
   /** Steps built in Loupe can show a Figma frame as their design; swapping it keeps the step (and its numbers). */
   linkedNodeId: uuid("linked_node_id").references((): AnyPgColumn => designNodes.id, { onDelete: "set null" }),
   updatedAt: updatedAt(),

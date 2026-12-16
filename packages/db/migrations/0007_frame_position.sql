@@ -1,0 +1,1 @@
+ALTER TABLE "design_nodes" ADD COLUMN "position" integer;
