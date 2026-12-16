@@ -45,8 +45,46 @@ const file: FigmaFile = {
 };
 
 describe("figma parser", () => {
-  it("extracts top-level frames", () => {
+  it("extracts frames placed on the canvas", () => {
     expect(parseFrames(file).map((f) => f.name)).toEqual(["Cart", "Address", "Payment", "Unlinked"]);
+  });
+
+  it("finds screens inside sections and groups, not parts of screens", () => {
+    const nested: FigmaFile = {
+      name: "KYC",
+      document: {
+        id: "0:0",
+        name: "Document",
+        type: "DOCUMENT",
+        children: [
+          {
+            id: "0:1",
+            name: "Screens",
+            type: "CANVAS",
+            flowStartingPoints: [{ nodeId: "2:1", name: "KYC" }],
+            children: [
+              {
+                id: "5:0",
+                name: "Onboarding",
+                type: "SECTION",
+                children: [
+                  { id: "2:1", name: "PAN", type: "FRAME", transitionNodeID: "2:2", children: [{ id: "2:9", name: "Card", type: "FRAME" }] },
+                  { id: "6:0", name: "Errors", type: "SECTION", children: [{ id: "2:3", name: "PAN invalid", type: "FRAME" }] },
+                ],
+              },
+              { id: "7:0", name: "Group 1", type: "GROUP", children: [{ id: "2:2", name: "Selfie", type: "COMPONENT" }] },
+              { id: "8:0", name: "Arrow", type: "VECTOR" },
+            ],
+          },
+        ],
+      },
+    };
+    expect(parseFrames(nested)).toEqual([
+      { externalId: "2:1", name: "PAN", pageName: "Screens / Onboarding" },
+      { externalId: "2:3", name: "PAN invalid", pageName: "Screens / Onboarding / Errors" },
+      { externalId: "2:2", name: "Selfie", pageName: "Screens" },
+    ]);
+    expect(parseFlows(nested)[0]?.frameExternalIds).toEqual(["2:1", "2:2"]);
   });
 
   it("builds a flow graph from starting points", () => {

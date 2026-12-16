@@ -361,6 +361,14 @@ const stepLines = (text: string) =>
     .filter(Boolean)
     .map((l) => ({ name: l }));
 
+/** Steps picked from Figma screens (name + frame per step), else one per line of text. */
+const formSteps = (formData: FormData) => {
+  const frames = formData.getAll("stepFrame").map(String);
+  if (!frames.length) return stepLines(str(formData, "steps"));
+  const names = formData.getAll("stepName").map((n) => String(n).trim());
+  return frames.map((figmaNodeId, i) => ({ name: names[i] || "Step", figmaNodeId }));
+};
+
 export async function createFlowAction(formData: FormData) {
   const from = str(formData, "from");
   if (from) {
@@ -376,7 +384,7 @@ export async function createFlowAction(formData: FormData) {
     () =>
       api<{ flow: { id: string } }>("/v1/flows", {
         method: "POST",
-        body: JSON.stringify({ name: str(formData, "name"), area: str(formData, "area") || null, steps: stepLines(str(formData, "steps")) }),
+        body: JSON.stringify({ name: str(formData, "name"), area: str(formData, "area") || null, steps: formSteps(formData) }),
       }),
     "Flow created. Add Figma screens, states and personas.",
     (r) => `/flows/${r.flow.id}/edit`,

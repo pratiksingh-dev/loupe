@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Archive, ArrowLeft, Waypoints } from "lucide-react";
-import { api, can, getMe, type FlowMetricsSummary, type FlowSummary } from "@/lib/api";
+import { api, can, getMe, type FigmaScreen, type FlowMetricsSummary, type FlowSummary } from "@/lib/api";
 import { ButtonLink, EmptyState, PageHeader } from "@/components/ui";
 import { FlowGrid } from "./flow-grid";
 import { NewFlowButton } from "./new-flow";
@@ -11,11 +11,13 @@ export const metadata: Metadata = { title: "Flows" };
 export default async function FlowsPage({ searchParams }: { searchParams: Promise<{ new?: string; archived?: string }> }) {
   const sp = await searchParams;
   const archived = sp.archived === "1";
-  const [{ flows, archivedCount }, { metrics }, me] = await Promise.all([
+  const [{ flows, archivedCount }, { metrics }, me, { screens }] = await Promise.all([
     api<{ flows: FlowSummary[]; archivedCount?: number }>(archived ? "/v1/flows?archived=1" : "/v1/flows"),
     // Numbers are extra: if they can't load, still show the flows.
     api<{ metrics: Record<string, FlowMetricsSummary> }>("/v1/flows/metrics").catch(() => ({ metrics: {} as Record<string, FlowMetricsSummary> })),
     getMe(),
+    // Every imported Figma frame, for "Pick Figma screens".
+    api<{ screens: FigmaScreen[] }>("/v1/figma-screens").catch(() => ({ screens: [] as FigmaScreen[] })),
   ]);
   const editor = can(me.workspace.role, "editor");
   const areas = [...new Set(flows.map((f) => f.area).filter((a): a is string => !!a))].sort();
@@ -24,6 +26,7 @@ export default async function FlowsPage({ searchParams }: { searchParams: Promis
       open={sp.new === "1"}
       areas={areas}
       figmaFlows={flows.filter((f) => !f.built).map((f) => ({ id: f.id, name: f.name, file: f.source.name }))}
+      screens={screens}
     />
   );
   if (archived) {

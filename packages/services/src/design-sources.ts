@@ -5,6 +5,9 @@ import { getCredentials, type ServiceDeps } from "./integrations.js";
 import { UserFacingError } from "./errors.js";
 import { BOARD_KEY } from "./flows.js";
 
+/** Screens per file that get a picture on each sync (Figma renders 50 per request). */
+const MAX_THUMBNAILS = 400;
+
 /** Sample files made by Loupe itself (no design tool behind them). */
 export const DEMO_FILE_PREFIX = "LoupeDemo";
 
@@ -72,10 +75,28 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
     const creds = await getCredentials(deps, src.integrationId, orgId);
     const snap = await adapter.getSnapshot(creds, src.externalKey);
 
-    // Thumbnails only for frames that appear in a flow (keeps API calls small). Best effort.
-    const flowFrameIds = [...new Set(snap.flows.flatMap((f) => f.frameExternalIds))];
-    const thumbs = flowFrameIds.length
-      ? await adapter.getThumbnails(creds, src.externalKey, flowFrameIds).catch(() => ({}) as Record<string, string>)
+    // Thumbnails for the screens people can pick, best effort and capped to keep API calls
+    // small: prototype flow screens first, then screens shown in flows built in Loupe, then the rest.
+    const used = await db
+      .selectDistinct({ externalId: schema.designNodes.externalId })
+      .from(schema.designNodes)
+      .where(
+        and(
+          eq(schema.designNodes.sourceId, src.id),
+          inArray(
+            schema.designNodes.id,
+            db
+              .select({ id: sql<string>`${schema.designNodes.linkedNodeId}` })
+              .from(schema.designNodes)
+              .where(and(eq(schema.designNodes.orgId, orgId), sql`${schema.designNodes.linkedNodeId} is not null`)),
+          ),
+        ),
+      );
+    const thumbIds = [
+      ...new Set([...snap.flows.flatMap((f) => f.frameExternalIds), ...used.map((u) => u.externalId), ...snap.frames.map((f) => f.externalId)]),
+    ].slice(0, MAX_THUMBNAILS);
+    const thumbs = thumbIds.length
+      ? await adapter.getThumbnails(creds, src.externalKey, thumbIds).catch(() => ({}) as Record<string, string>)
       : {};
 
     const result = await db.transaction(async (tx) => {
@@ -112,7 +133,8 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
               name: sqlExcluded("name"),
               pageName: sqlExcluded("page_name"),
               version: sqlExcluded("version"),
-              thumbnailUrl: sqlExcluded("thumbnail_url"),
+              // Keep the last picture when this sync didn't fetch one.
+              thumbnailUrl: sql`coalesce(excluded.thumbnail_url, ${schema.designNodes.thumbnailUrl})`,
             },
           })
           .returning({ id: schema.designNodes.id, externalId: schema.designNodes.externalId });

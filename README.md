@@ -5,7 +5,7 @@ Live product numbers on your design flows.
 ## What it does
 
 - **Design import** – connect Figma; each file's prototype flows become journeys of screens. Re-syncing keeps flow ids, so numbers stay attached.
-- **Flow builder** – build a flow in Loupe step by step (name, area, one step per line), attach a Figma frame to each step, add side steps (errors, retries, branches) and reorder them. A Figma prototype flow can be copied into an editable flow that keeps its numbers.
+- **Flow builder** – build a flow in Loupe step by step (name, area, one step per line) or by picking any imported Figma screens in order (no prototype links needed; screens inside sections and groups are imported too), attach a Figma frame to each step, add side steps (errors, retries, branches) and reorder them. A Figma prototype flow can be copied into an editable flow that keeps its numbers.
 - **Funnel numbers** – per flow, sync a **Google Sheet** (every tab is read; tabs named like months, e.g. "Nov 2026", become monthly data; auto-sync every 6 hours), upload a CSV (long or wide, any separator, with optional platform/segment/variant columns; platforms may also be columns) or pick a **Tableau** view. Loupe guesses the columns, matches labels to screens (or adds them as new steps), and stores counts per screen, platform and segment.
 - **A/B tests** – on any step, list the variants (control first); a variant column in the data gives each variant's conversion, lift over control and whether the difference is significant.
 - **Flow analytics** – conversion, change vs the previous period, the step people leave most, a daily trend by platform, and platforms that lose clearly more people than average at a step.

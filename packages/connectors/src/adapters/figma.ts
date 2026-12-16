@@ -40,28 +40,38 @@ function collectLinks(node: FigmaNode, out: { to: string; trigger?: string }[] =
   return out;
 }
 
-const FRAME_TYPES = new Set(["FRAME", "COMPONENT", "INSTANCE", "SECTION"]);
+const SCREEN_TYPES = new Set(["FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE"]);
+/** Containers designers group screens in; their own children can be screens. */
+const CONTAINER_TYPES = new Set(["SECTION", "GROUP"]);
 
-/** Pure: extract top-level frames from a Figma file. */
-export function parseFrames(file: FigmaFile): DesignFrameDTO[] {
-  const frames: DesignFrameDTO[] = [];
-  for (const page of file.document.children ?? []) {
-    for (const node of page.children ?? []) {
-      if (FRAME_TYPES.has(node.type)) {
-        frames.push({ externalId: node.id, name: node.name, pageName: page.name });
-      }
+/**
+ * Every screen on a page: frames placed on the canvas, plus frames inside sections and groups
+ * (at any depth). Screens nested in other frames are parts of a screen, not screens.
+ */
+function pageScreens(page: FigmaNode): { node: FigmaNode; pageName: string }[] {
+  const out: { node: FigmaNode; pageName: string }[] = [];
+  const walk = (nodes: FigmaNode[] | undefined, trail: string[]) => {
+    for (const n of nodes ?? []) {
+      if (SCREEN_TYPES.has(n.type)) out.push({ node: n, pageName: trail.join(" / ") });
+      else if (CONTAINER_TYPES.has(n.type)) walk(n.children, n.type === "SECTION" ? [...trail, n.name] : trail);
     }
-  }
-  return frames;
+  };
+  walk(page.children, [page.name]);
+  return out;
+}
+
+/** Pure: extract every screen of a Figma file (page / section path as pageName). */
+export function parseFrames(file: FigmaFile): DesignFrameDTO[] {
+  return (file.document.children ?? []).flatMap((page) =>
+    pageScreens(page).map(({ node, pageName }) => ({ externalId: node.id, name: node.name, pageName })),
+  );
 }
 
 /** Pure: build flows from the file's prototype flow starting points + links (BFS). */
 export function parseFlows(file: FigmaFile): DesignFlowDTO[] {
   const flows: DesignFlowDTO[] = [];
   for (const page of file.document.children ?? []) {
-    const topFrames = new Map(
-      (page.children ?? []).filter((n) => FRAME_TYPES.has(n.type)).map((n) => [n.id, n] as const),
-    );
+    const topFrames = new Map(pageScreens(page).map(({ node }) => [node.id, node] as const));
     for (const start of page.flowStartingPoints ?? []) {
       if (!topFrames.has(start.nodeId)) continue;
       const visited = new Set<string>([start.nodeId]);
