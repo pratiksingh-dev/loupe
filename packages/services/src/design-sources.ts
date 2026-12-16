@@ -1,7 +1,8 @@
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { schema } from "@loupe/db";
 import { IntegrationError, type DesignAdapter } from "@loupe/connectors";
-import { getCredentials, type ServiceDeps } from "./integrations.js";
+import { findActiveIntegration, getCredentials, type ServiceDeps } from "./integrations.js";
+import { isPluginAdapter } from "./figma-plugin.js";
 import { UserFacingError } from "./errors.js";
 import { BOARD_KEY } from "./flows.js";
 
@@ -64,6 +65,18 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
   const src = source.s;
   if (src.externalKey.startsWith(DEMO_FILE_PREFIX)) throw new UserFacingError("This is a sample file, so there's nothing to sync.");
   if (src.externalKey === BOARD_KEY) throw new UserFacingError("Flows built in Loupe have nothing to sync.");
+  // Sent from the Figma plugin: read it through a Figma connection if there is one, else ask
+  // for the plugin again.
+  let adapterId = source.adapterId;
+  if (isPluginAdapter(adapterId)) {
+    const figma = src.externalKey.startsWith("plugin:") ? undefined : await findActiveIntegration(db, orgId, "figma");
+    if (!figma) {
+      throw new UserFacingError("This file was sent from the Loupe plugin in Figma. To update it, select the section in Figma and click Send to Loupe again.");
+    }
+    await db.update(schema.designSources).set({ integrationId: figma.id }).where(eq(schema.designSources.id, src.id));
+    src.integrationId = figma.id;
+    adapterId = "figma";
+  }
 
   await db
     .update(schema.designSources)
@@ -71,7 +84,7 @@ export async function syncDesignSource(deps: ServiceDeps, sourceId: string, orgI
     .where(eq(schema.designSources.id, src.id));
 
   try {
-    const adapter = deps.registry.get<DesignAdapter>(source.adapterId);
+    const adapter = deps.registry.get<DesignAdapter>(adapterId);
     const creds = await getCredentials(deps, src.integrationId, orgId);
     const snap = await adapter.getSnapshot(creds, src.externalKey);
 

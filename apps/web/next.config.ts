@@ -5,6 +5,8 @@ const API_URL = (process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http
 const config: NextConfig = {
   // Workspace packages ship TypeScript source; let Next compile them.
   transpilePackages: ["@loupe/core"],
+  // The Figma plugin's files, zipped on download (see app/loupe-figma-plugin.zip).
+  outputFileTracingIncludes: { "/loupe-figma-plugin.zip": ["./figma-plugin/**"] },
   // CSV uploads (funnel numbers, research notes) go through server actions.
   experimental: { serverActions: { bodySizeLimit: "10mb" } },
   images: { remotePatterns: [{ protocol: "https", hostname: "**.figma.com" }, { protocol: "https", hostname: "**.amazonaws.com" }] },

@@ -1,0 +1,14 @@
+{
+  "name": "Loupe",
+  "id": "loupe-send-to-loupe",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "enablePrivatePluginApi": true,
+  "networkAccess": {
+    "allowedDomains": ["__LOUPE_API__"],
+    "reasoning": "Sends the screens you select to your Loupe workspace."
+  }
+}

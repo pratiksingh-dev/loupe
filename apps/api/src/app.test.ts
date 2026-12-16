@@ -312,6 +312,69 @@ describe("api with database", () => {
     expect((await rpc(fresh, "tools/list")).statusCode).toBe(401);
   });
 
+  it("pairs the Figma plugin and turns a sent section into a flow", async () => {
+    const ada = await signUp("ada@test.dev");
+    // Any origin may call the plugin routes (Figma plugins run with origin "null"), without cookies.
+    const pre = await app.inject({ method: "OPTIONS", url: "/v1/plugin/pair", headers: { origin: "null", "access-control-request-method": "POST" } });
+    expect(pre.headers["access-control-allow-origin"]).toBe("*");
+    const me = await app.inject({ method: "GET", url: "/v1/me", headers: { ...as(ada.cookie), origin: "https://evil.test" } });
+    expect(me.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const pair = (await app.inject({ method: "POST", url: "/v1/plugin/pair" })).json();
+    expect(pair.approveUrl).toBe(`${WEB}/figma/connect?code=${pair.code}`);
+    const poll = () => app.inject({ method: "POST", url: "/v1/plugin/pair/poll", payload: { device: pair.device } }).then((r) => r.json());
+    expect((await poll()).status).toBe("waiting");
+    expect((await app.inject({ method: "GET", url: `/v1/plugin/pairings/${pair.code}`, headers: as(ada.cookie) })).json()).toMatchObject({ approved: false });
+    expect((await app.inject({ method: "POST", url: `/v1/plugin/pairings/${pair.code}/approve`, headers: as(ada.cookie), payload: {} })).statusCode).toBe(200);
+    const tokens = await poll();
+    expect(tokens.status).toBe("approved");
+    expect((await poll()).status).toBe("expired"); // one time
+    const auth = { authorization: `Bearer ${tokens.access_token}` };
+
+    const home = (await app.inject({ method: "GET", url: "/v1/plugin/home", headers: auth })).json();
+    expect(home).toMatchObject({ canSend: true, webUrl: WEB, flows: [] });
+
+    const screens = ["Phone Number", "PAN Empty", "Selfie"].map((name, i) => ({ id: `12:${i + 1}`, name, image: "aGVsbG8=", imageType: "jpeg" }));
+    const sent = await app.inject({
+      method: "POST",
+      url: "/v1/plugin/import",
+      headers: auth,
+      payload: { fileKey: "AbC123xyz456", fileName: "Android", pageName: "Screens", sectionName: "Signup to Disbursal", screens, target: { kind: "new", name: "Android signup" } },
+    });
+    expect(sent.statusCode).toBe(200);
+    const flowId = sent.json().flowId;
+    expect(sent.json().url).toContain(`${WEB}/flows/${flowId}?toast=`);
+    const flow = (await app.inject({ method: "GET", url: `/v1/flows/${flowId}`, headers: as(ada.cookie) })).json().flow;
+    expect(flow.mainPath.map((s: { name: string }) => s.name)).toEqual(["Phone Number", "PAN Empty", "Selfie"]);
+    const picked = (await app.inject({ method: "GET", url: "/v1/figma-screens", headers: as(ada.cookie) })).json().screens;
+    expect(picked.map((x: { name: string; pageName: string }) => `${x.pageName}: ${x.name}`)).toEqual([
+      "Screens / Signup to Disbursal: Phone Number",
+      "Screens / Signup to Disbursal: PAN Empty",
+      "Screens / Signup to Disbursal: Selfie",
+    ]);
+    expect(picked[0].thumbnailUrl).toBe("data:image/jpeg;base64,aGVsbG8=");
+
+    // A flow typed from the numbers sheet: screens are shown on the steps whose names match.
+    const typed = (await app.inject({ method: "POST", url: "/v1/flows", headers: as(ada.cookie), payload: { name: "Loan", steps: [{ name: "Phone number" }, { name: "Reg Done" }, { name: "Selfie" }] } })).json().flow;
+    const into = (
+      await app.inject({ method: "POST", url: "/v1/plugin/import", headers: auth, payload: { fileName: "Android", fileKey: "AbC123xyz456", pageName: "Screens", sectionName: "Signup to Disbursal", screens, target: { kind: "existing", flowId: typed.id } } })
+    ).json();
+    expect(into).toMatchObject({ linked: 2, path: `/flows/${typed.id}/edit` });
+    const typedFlow = (await app.inject({ method: "GET", url: `/v1/flows/${typed.id}`, headers: as(ada.cookie) })).json().flow;
+    expect(typedFlow.mainPath.map((s: { linkedNodeId: string | null }) => !!s.linkedNodeId)).toEqual([true, false, true]);
+
+    // Loupe can't re-read a plugin-sent file without a Figma connection: it says how to update it.
+    const src = (await app.inject({ method: "GET", url: "/v1/design-sources", headers: as(ada.cookie) })).json().sources[0];
+    const resync = await app.inject({ method: "POST", url: `/v1/design-sources/${src.id}/sync`, headers: as(ada.cookie) });
+    expect(resync.json().error).toContain("Send to Loupe");
+
+    // Disconnecting it from Integrations stops the plugin.
+    const conn = (await app.inject({ method: "GET", url: "/v1/mcp/connections", headers: as(ada.cookie) })).json().connections[0];
+    expect(conn.app).toBe("Loupe plugin for Figma");
+    await app.inject({ method: "DELETE", url: `/v1/mcp/connections/${conn.id}`, headers: as(ada.cookie) });
+    expect((await app.inject({ method: "GET", url: "/v1/plugin/home", headers: auth })).statusCode).toBe(401);
+  });
+
   it("adds sample data, serves numbers, and imports a CSV onto a flow", async () => {
     const ada = await signUp("ada@test.dev");
     expect((await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) })).statusCode).toBe(200);

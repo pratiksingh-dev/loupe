@@ -67,6 +67,13 @@ export default async function IntegrationsPage() {
             <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted">
               <ShieldCheck className="size-3.5" /> Read-only access. Loupe never edits your files.
             </p>
+            <p className="mt-1.5 text-xs text-muted">
+              Or skip the connection: send screens straight from Figma with the{" "}
+              <a href="/files#plugin" className="font-medium text-accent hover:underline">
+                Loupe plugin
+              </a>
+              .
+            </p>
           </div>
           <div className="flex gap-2">
             {!editor ? (

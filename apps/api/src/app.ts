@@ -40,6 +40,7 @@ import { HttpError } from "./http-error.js";
 import { changed } from "./live.js";
 import { need, registerProductRoutes } from "./routes.js";
 import { registerMcp, registerMcpAccountRoutes } from "./mcp.js";
+import { isOpenCorsRoute, registerPluginAccountRoutes, registerPluginRoutes } from "./plugin.js";
 
 export interface AppDeps {
   db?: Db; // optional so the app boots (and status works) without a database
@@ -66,7 +67,12 @@ export async function buildApp(deps: AppDeps = {}) {
   const registry = deps.registry ?? createRegistry();
   const app = Fastify({ logger: process.env.NODE_ENV !== "test" && !process.env.VITEST, trustProxy: true });
 
-  await app.register(cors, { origin: config.corsOrigins, credentials: true });
+  // The app's own pages send cookies; the Figma plugin (origin "null") and MCP token refreshes
+  // use bearer tokens on a few routes that any origin may call.
+  await app.register(cors, {
+    delegator: (req, cb) =>
+      cb(null, isOpenCorsRoute(req.url ?? "") ? { origin: "*", credentials: false } : { origin: config.corsOrigins, credentials: true }),
+  });
 
   /* ---------- error handling ---------- */
   app.setErrorHandler((err, req, reply) => {
@@ -205,10 +211,12 @@ export async function buildApp(deps: AppDeps = {}) {
   /* ---------- MCP server (Loupe in Claude) ---------- */
   const mcpDeps = { config, db: () => services().db, version: deps.version ?? "dev" };
   await registerMcp(app, mcpDeps);
+  await registerPluginRoutes(app, mcpDeps);
 
   /* ---------- signed-in routes ---------- */
   await app.register(async (r) => {
     registerMcpAccountRoutes(r, mcpDeps);
+    registerPluginAccountRoutes(r, mcpDeps);
     r.addHook("onRequest", requireUser);
     // Pages poll /v1/live and refresh when someone else changed something.
     r.addHook("onResponse", async (req, reply) => {

@@ -1,0 +1,13 @@
+CREATE TABLE "plugin_pairings" (
+	"device_hash" text PRIMARY KEY NOT NULL,
+	"user_code" text NOT NULL,
+	"user_id" text,
+	"org_id" uuid,
+	"approved_at" timestamp with time zone,
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+ALTER TABLE "plugin_pairings" ADD CONSTRAINT "plugin_pairings_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "plugin_pairings" ADD CONSTRAINT "plugin_pairings_org_id_orgs_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."orgs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "plugin_pairings_user_code" ON "plugin_pairings" USING btree ("user_code");

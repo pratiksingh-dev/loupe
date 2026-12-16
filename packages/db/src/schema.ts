@@ -395,3 +395,16 @@ export const oauthTokens = pgTable("oauth_tokens", {
   lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [index("oauth_tokens_access").on(t.accessHash), index("oauth_tokens_refresh").on(t.refreshHash), index("oauth_tokens_user").on(t.userId)]);
+
+/** The Loupe Figma plugin asking to connect: approved in the browser, then collected by the plugin. */
+export const pluginPairings = pgTable("plugin_pairings", {
+  /** sha256 of the secret only the plugin knows (it polls with it). */
+  deviceHash: text("device_hash").primaryKey(),
+  /** Short code in the approval link. */
+  userCode: text("user_code").notNull(),
+  userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
+  orgId: uuid("org_id").references(() => orgs.id, { onDelete: "cascade" }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("plugin_pairings_user_code").on(t.userCode)]);

@@ -1,0 +1,238 @@
+<meta charset="utf-8" />
+<style>
+  :root { --accent: #6d4aff; --muted: var(--figma-color-text-secondary, #6b6b76); --border: var(--figma-color-border, #e5e5ea); --bg2: var(--figma-color-bg-secondary, #f5f5f7); --danger: #dc2626; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 12px/1.45 Inter, system-ui, sans-serif; color: var(--figma-color-text, #1c1c1e); background: var(--figma-color-bg, #fff); }
+  .wrap { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 100vh; }
+  h1 { font-size: 14px; margin: 0; display: flex; align-items: center; gap: 8px; }
+  .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--accent); display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 12px; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  .card { border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--figma-color-bg, #fff); color: inherit; padding: 8px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+  input, select { font: inherit; width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--figma-color-bg, #fff); color: inherit; }
+  label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .tabs { display: flex; gap: 4px; background: var(--bg2); padding: 3px; border-radius: 9px; }
+  .tabs button { flex: 1; border: 0; background: none; padding: 6px; }
+  .tabs button.on { background: var(--figma-color-bg, #fff); box-shadow: 0 1px 2px rgba(0,0,0,.08); font-weight: 600; }
+  ol { margin: 0; padding-left: 18px; max-height: 150px; overflow: auto; }
+  .error { color: var(--danger); }
+  .code { font: 600 16px ui-monospace, monospace; letter-spacing: 2px; }
+  .spacer { flex: 1; }
+  [hidden] { display: none !important; }
+</style>
+<div class="wrap">
+  <h1><span class="logo">L</span> Send to Loupe</h1>
+
+  <section id="signedOut" class="card" hidden>
+    <p><b>Connect this plugin to your Loupe workspace.</b></p>
+    <p class="muted">Loupe opens in your browser. Approve there, then come back here.</p>
+    <button id="connect" class="primary">Connect to Loupe</button>
+    <div id="waiting" hidden>
+      <p class="muted">Waiting for approval in the browser… Code <span id="code" class="code"></span></p>
+      <button id="reopen" class="link">Open the approval page again</button>
+    </div>
+  </section>
+
+  <div id="signedIn" hidden>
+    <div class="wrap" style="padding:0">
+      <p class="muted">Workspace: <b id="workspace"></b> · <button id="disconnect" class="link">Disconnect</button></p>
+
+      <div class="card">
+        <p id="selTitle"><b>Select a section or frames on the canvas</b></p>
+        <p id="selHint" class="muted">Screens are sent left to right, the way they sit on the canvas. You can reorder them in Loupe.</p>
+        <ol id="names"></ol>
+      </div>
+
+      <div class="tabs">
+        <button id="tabNew" class="on">New flow</button>
+        <button id="tabExisting">Add to a flow</button>
+      </div>
+      <label id="newBox">Flow name <input id="flowName" maxlength="120" placeholder="e.g. Android signup to disbursal" /></label>
+      <label id="existingBox" hidden>Flow
+        <select id="flow"></select>
+        <span class="muted" style="font-weight:400">Steps whose names match a screen get that screen. Pick screens for the rest in Loupe.</span>
+      </label>
+
+      <p id="msg" class="muted"></p>
+      <button id="send" class="primary" disabled>Send to Loupe</button>
+      <button id="openLoupe" hidden>Open in Loupe</button>
+    </div>
+  </div>
+</div>
+<script>
+  var API = "__LOUPE_API__";
+  var CLIENT_ID = "loupe-figma-plugin";
+  var auth = null; // { access_token, refresh_token, expires_at }
+  var home = null;
+  var selection = { count: 0 };
+  var mode = "new";
+  var lastUrl = null;
+  var $ = function (id) { return document.getElementById(id); };
+  var post = function (msg) { parent.postMessage({ pluginMessage: msg }, "*"); };
+
+  function show(id, on) { $(id).hidden = !on; }
+  function say(text, isError) { $("msg").textContent = text || ""; $("msg").className = isError ? "error" : "muted"; }
+
+  async function refresh() {
+    if (!auth || !auth.refresh_token) return false;
+    var res = await fetch(API + "/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: auth.refresh_token, client_id: CLIENT_ID }).toString(),
+    });
+    if (!res.ok) return false;
+    var t = await res.json();
+    auth = { access_token: t.access_token, refresh_token: t.refresh_token, expires_at: Date.now() + t.expires_in * 1000 };
+    post({ type: "save-auth", auth: auth });
+    return true;
+  }
+
+  async function call(path, init) {
+    if (auth && auth.expires_at - Date.now() < 60000) await refresh();
+    var go = function () {
+      return fetch(API + path, Object.assign({}, init, { headers: Object.assign({ "content-type": "application/json", authorization: "Bearer " + (auth && auth.access_token) }, (init && init.headers) || {}) }));
+    };
+    var res = await go();
+    if (res.status === 401 && (await refresh())) res = await go();
+    if (res.status === 401) { signOut(); throw new Error("Connect to Loupe again."); }
+    var body = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error(body.error || "Loupe couldn't take that. Try again.");
+    return body;
+  }
+
+  function signOut() {
+    auth = null; home = null;
+    post({ type: "clear-auth" });
+    render();
+  }
+
+  async function loadHome() {
+    try {
+      home = await call("/v1/plugin/home");
+    } catch (e) {
+      say(e.message, true);
+    }
+    render();
+  }
+
+  function render() {
+    show("signedOut", !home);
+    show("signedIn", !!home);
+    if (!home) return;
+    $("workspace").textContent = home.workspace;
+    var flowSel = $("flow");
+    flowSel.innerHTML = "";
+    home.flows.forEach(function (f) {
+      var o = document.createElement("option");
+      o.value = f.id; o.textContent = f.name + (f.area ? " · " + f.area : "");
+      flowSel.appendChild(o);
+    });
+    $("tabExisting").disabled = !home.flows.length;
+    if (!home.flows.length && mode === "existing") setMode("new");
+    var n = selection.count;
+    $("selTitle").innerHTML = n
+      ? "<b>" + n + " screen" + (n === 1 ? "" : "s") + "</b>" + (selection.sectionName ? " from <b></b>" : "")
+      : "<b>Select a section or frames on the canvas</b>";
+    if (n && selection.sectionName) $("selTitle").querySelector("b:last-child").textContent = selection.sectionName;
+    var ol = $("names"); ol.innerHTML = "";
+    (selection.names || []).forEach(function (name) { var li = document.createElement("li"); li.textContent = name; ol.appendChild(li); });
+    if (!$("flowName").value || $("flowName").dataset.auto === "1") {
+      $("flowName").value = selection.sectionName || "";
+      $("flowName").dataset.auto = "1";
+    }
+    $("send").disabled = !n || !home.canSend;
+    if (!home.canSend) say("You can view this workspace but not add to it. Ask an admin to make you an editor.", true);
+  }
+
+  function setMode(m) {
+    mode = m;
+    $("tabNew").className = m === "new" ? "on" : "";
+    $("tabExisting").className = m === "existing" ? "on" : "";
+    show("newBox", m === "new");
+    show("existingBox", m === "existing");
+  }
+
+  var pairing = null;
+  $("connect").onclick = async function () {
+    $("connect").disabled = true;
+    try {
+      var res = await fetch(API + "/v1/plugin/pair", { method: "POST" });
+      var p = await res.json();
+      if (!res.ok) throw new Error(p.error || "Couldn't reach Loupe.");
+      pairing = p;
+      $("code").textContent = p.code;
+      show("waiting", true);
+      post({ type: "open", url: p.approveUrl });
+      var until = Date.now() + p.expiresIn * 1000;
+      while (Date.now() < until && pairing === p) {
+        await new Promise(function (r) { setTimeout(r, 2000); });
+        var poll = await (await fetch(API + "/v1/plugin/pair/poll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device: p.device }) })).json();
+        if (poll.status === "approved") {
+          auth = { access_token: poll.access_token, refresh_token: poll.refresh_token, expires_at: Date.now() + poll.expires_in * 1000 };
+          post({ type: "save-auth", auth: auth });
+          post({ type: "notify", message: "Connected to Loupe" });
+          show("waiting", false);
+          await loadHome();
+          return;
+        }
+        if (poll.status === "expired") break;
+      }
+      show("waiting", false);
+      say("The approval timed out. Click Connect to Loupe to try again.", true);
+    } catch (e) {
+      say(e.message || "Couldn't reach Loupe. It may be waking up; try again in a few seconds.", true);
+    } finally {
+      $("connect").disabled = false;
+    }
+  };
+  $("reopen").onclick = function () { if (pairing) post({ type: "open", url: pairing.approveUrl }); };
+  $("disconnect").onclick = signOut;
+  $("tabNew").onclick = function () { setMode("new"); };
+  $("tabExisting").onclick = function () { setMode("existing"); };
+  $("flowName").oninput = function () { $("flowName").dataset.auto = "0"; };
+  $("send").onclick = function () {
+    $("send").disabled = true;
+    show("openLoupe", false);
+    say("Preparing screens…");
+    var target = mode === "existing" ? { kind: "existing", flowId: $("flow").value } : { kind: "new", name: $("flowName").value.trim() || selection.sectionName || "Figma flow" };
+    post({ type: "send", target: target });
+  };
+  $("openLoupe").onclick = function () { if (lastUrl) post({ type: "open", url: lastUrl }); };
+
+  window.onmessage = async function (e) {
+    var msg = e.data.pluginMessage;
+    if (!msg) return;
+    if (msg.type === "auth") {
+      auth = msg.auth;
+      if (auth) await loadHome(); else render();
+    } else if (msg.type === "selection") {
+      selection = msg;
+      render();
+    } else if (msg.type === "progress") {
+      say("Preparing screens… " + msg.done + " of " + msg.total);
+    } else if (msg.type === "error") {
+      say(msg.message, true);
+      render();
+    } else if (msg.type === "payload") {
+      say("Sending to Loupe…");
+      try {
+        var res = await call("/v1/plugin/import", { method: "POST", body: JSON.stringify(msg.payload) });
+        lastUrl = res.url;
+        say("Sent. Opening Loupe…");
+        post({ type: "notify", message: "Sent " + res.screens + " screens to Loupe" });
+        post({ type: "open", url: res.url });
+        show("openLoupe", true);
+        home = await call("/v1/plugin/home").catch(function () { return home; });
+      } catch (err) {
+        say(err.message, true);
+      }
+      render();
+    }
+  };
+  post({ type: "ready" });
+</script>

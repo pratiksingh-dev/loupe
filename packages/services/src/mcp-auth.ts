@@ -124,18 +124,26 @@ export async function exchangeCode(db: Db, input: { code?: string; clientId?: st
   const challenge = createHash("sha256").update(input.codeVerifier).digest("base64url");
   if (challenge !== row.codeChallenge) throw new OAuthError("invalid_grant", "PKCE verification failed.");
 
+  return issueTokens(db, { clientId: row.clientId, userId: row.userId, orgId: row.orgId });
+}
+
+/** A new connection: an access token and a refresh token, stored only as hashes. */
+export async function issueTokens(db: Db, input: { clientId: string; userId: string; orgId: string }) {
   const access = token("lpa_");
   const refresh = token("lpr_");
   await db.insert(schema.oauthTokens).values({
-    clientId: row.clientId,
-    userId: row.userId,
-    orgId: row.orgId,
+    ...input,
     accessHash: sha256(access),
     accessExpiresAt: new Date(Date.now() + ACCESS_TTL_S * 1000),
     refreshHash: sha256(refresh),
     refreshExpiresAt: new Date(Date.now() + REFRESH_TTL_MS),
   });
   return tokenResponse(access, refresh);
+}
+
+/** A client Loupe itself ships (e.g. the Figma plugin), registered once. */
+export async function ensureClient(db: Db, id: string, name: string) {
+  await db.insert(schema.oauthClients).values({ id, name, redirectUris: [] }).onConflictDoNothing();
 }
 
 export async function refreshAccess(db: Db, input: { refreshToken?: string; clientId?: string }) {

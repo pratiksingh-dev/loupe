@@ -57,6 +57,13 @@
       "when": 1797417225349,
       "tag": "0007_frame_position",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797422855748,
+      "tag": "0008_figma_plugin",
+      "breakpoints": true
     }
   ]
 }
