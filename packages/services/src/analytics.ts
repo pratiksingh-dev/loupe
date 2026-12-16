@@ -20,6 +20,7 @@ import {
   biggestLeave,
   buildFunnel,
   collectPoints,
+  expandRateColumns,
   conversionBetween,
   dailyTrend,
   dailyValues,
@@ -432,6 +433,9 @@ async function loadImport(db: Db, orgId: string, importId: string) {
   return row;
 }
 
+/** Rows of an import; a sheet of step-to-step rates becomes counts per step. */
+const readRows = (csv: string) => expandRateColumns(parseCsv(csv));
+
 function checkCsv(csv: string) {
   if (Buffer.byteLength(csv) > MAX_CSV_BYTES) throw new UserFacingError("That file is over 8 MB. Export fewer days or fewer columns.");
   if (!parseCsv(csv.slice(0, 200_000)).length) throw new UserFacingError("The file has no rows under its header line.");
@@ -652,7 +656,7 @@ export async function previewImport(
   if (!imp.pendingCsv) throw new UserFacingError("This import was already applied.");
   const flow = await getFlow(db, orgId, imp.flowId);
   if (!flow) throw new UserFacingError("Flow not found");
-  const allRows = parseCsv(imp.pendingCsv);
+  const allRows = readRows(imp.pendingCsv);
   const headers = allRows.length ? Object.keys(allRows[0]!) : [];
   const stored = imp.settings as ImportSettings | null;
   const skipTabs = override.skipTabs ?? stored?.skipTabs ?? [];
@@ -717,7 +721,7 @@ async function writePoints(
   csv: string,
   settings: ImportSettings,
 ): Promise<ImportSummary> {
-  const rows = keepTabs(parseCsv(csv), settings.skipTabs);
+  const rows = keepTabs(readRows(csv), settings.skipTabs);
   const headers = rows.length ? Object.keys(rows[0]!) : [];
   const mapping = sanitizeMapping(settings.mapping, headers);
   if (mapping.format === "long" ? !mapping.step || (!mapping.value && !mapping.platformColumns?.length) : !mapping.steps.length) {

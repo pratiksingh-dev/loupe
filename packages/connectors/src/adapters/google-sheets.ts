@@ -64,7 +64,8 @@ async function viaApi(f: Fetch, token: string, id: string): Promise<SheetWorkboo
   // batchGet takes many ranges per call; keep URLs a sane length.
   for (let i = 0; i < titles.length; i += 40) {
     const chunk = titles.slice(i, i + 40);
-    const q = new URLSearchParams({ majorDimension: "ROWS", valueRenderOption: "FORMATTED_VALUE" });
+    // Exact numbers (a rate shown as "68%" is really 0.6788), dates as they're shown.
+    const q = new URLSearchParams({ majorDimension: "ROWS", valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "FORMATTED_STRING" });
     for (const t of chunk) q.append("ranges", tabRange(t));
     const data = (await (await call(f, `${SHEETS_API}/${encodeURIComponent(id)}/values:batchGet?${q}`, { headers }, false)).json()) as {
       valueRanges?: { values?: unknown[][] }[];

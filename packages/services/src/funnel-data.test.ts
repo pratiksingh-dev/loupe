@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFunnel,
+  expandRateColumns,
   collectPoints,
   dailyTrend,
   dailyValues,
@@ -146,5 +147,85 @@ describe("matching words", () => {
     expect(findMentions("@Ada Lovelace and @gh, look", members).sort()).toEqual(["u1", "u2"]);
     expect(findMentions("@adam please", members)).toEqual(["u3"]);
     expect(findMentions("mail me at ada@x.dev", members)).toEqual([]);
+  });
+});
+
+describe("rate sheets", () => {
+  // A starting count and step-to-step rates, one row per month (a real export, rounded).
+  const CSV = `Month of signup_at,version_flag,Signup ,PC,PCA,RC,OC,Reg Done / Signups,Unlocks / Reg Done,Applied / Unlocks,Bank Acc / Applied,Selfie / Bank,KYC Upload/Selfie,PR1/KYC Upload,PR2/PR1,KYC Complete/PR2,Risk Approved / KYC Complete,Approved / Risk Approved,Emandate Req / Approved,Emandate Done / Emandate Req,KFS / Approved,Agreement Signed/KFS,Disbursed /Agreement Signed,Unlock ATS,Disbursed ATS,PF %,Experian / Reg Done,Redirected To App,Redirected Unlock ATS,Redirected Disbursed ATS
+January 2026,OTHER,162080,0.3456,0.1243,0.1303,0.0162,0.6788,0.1527,0.3595,0.8972,0.9367,0.9511,0.9638,0.9714,0.9281,0.8942,0.9568,0.8362,0.7574,0.8392,0.9934,0.8712,24557.4507,17856.5714,0.0678,0.8099,8457,16577.8409,16003.4965
+February 2026,OTHER,208811,0.26,0.0925,0.1643,0.0152,0.5751,0.1871,0.3557,0.8611,0.926,0.9406,0.9597,0.9693,0.9045,0.9082,0.9707,0.8749,0.7439,0.8144,0.9956,0.8738,27766.6934,20344.1047,0.0538,0.841,12032,14052.381,13588.9571`;
+
+  it("turns step-to-step rates into counts per step", () => {
+    const rows = expandRateColumns(parseCsv(CSV));
+    const headers = Object.keys(rows[0]!);
+    expect(headers).toEqual([
+      "Month of signup_at",
+      "version_flag",
+      "Signup",
+      "Reg Done",
+      "Unlocks",
+      "Applied",
+      "Bank Acc",
+      "Selfie",
+      "KYC Upload",
+      "PR1",
+      "PR2",
+      "KYC Complete",
+      "Risk Approved",
+      "Approved",
+      "Emandate Req",
+      "Emandate Done",
+      "KFS",
+      "Agreement Signed",
+      "Disbursed",
+      "Experian",
+      "Redirected To App",
+    ]);
+    const jan = rows[0]!;
+    expect(jan["Signup"]).toBe("162080");
+    expect(jan["Reg Done"]).toBe(String(Math.round(162080 * 0.6788)));
+    expect(jan["Unlocks"]).toBe(String(Math.round(162080 * 0.6788 * 0.1527)));
+    // "Selfie / Bank" divides by "Bank Acc"; "KFS / Approved" branches off "Approved".
+    expect(+jan["Selfie"]!).toBeCloseTo(162080 * 0.6788 * 0.1527 * 0.3595 * 0.8972 * 0.9367, -1);
+    expect(+jan["KFS"]!).toBeCloseTo(+jan["Approved"]! * 0.8392, -1);
+    expect(+jan["Experian"]!).toBeCloseTo(+jan["Reg Done"]! * 0.8099, -1);
+    // Shares, averages and percentages that aren't steps are left out.
+    for (const h of ["PC", "PCA", "Unlock ATS", "PF %", "Reg Done / Signups"]) expect(headers).not.toContain(h);
+  });
+
+  it("guesses a monthly, one-column-per-step mapping", () => {
+    const rows = expandRateColumns(parseCsv(CSV));
+    const m = guessMapping(Object.keys(rows[0]!), rows);
+    expect(m).toMatchObject({ format: "wide", date: "Month of signup_at", segment: null });
+    expect(m.format === "wide" && m.steps.slice(0, 3)).toEqual(["Signup", "Reg Done", "Unlocks"]);
+    const { points } = collectPoints(rows, m);
+    expect(points.find((p) => p.label === "Signup" && p.day === "2026-02-01")?.users).toBe(208811);
+  });
+
+  it("splits by a flag column when it has several values", () => {
+    const rows = expandRateColumns(parseCsv(CSV.replace("February 2026,OTHER", "January 2026,NEW")));
+    expect(guessMapping(Object.keys(rows[0]!), rows)).toMatchObject({ format: "wide", segment: "version_flag" });
+  });
+
+  it("leaves sheets of counts alone", () => {
+    const rows = parseCsv("Date,Apply,OTP\n2026-01-01,100,80\n");
+    expect(expandRateColumns(rows)).toBe(rows);
+  });
+
+  it("matches short forms of step names", () => {
+    const screens = ["Signups", "Registration done", "Bank account", "Selfie", "PR 1"].map((name, i) => ({ id: `s${i}`, name }));
+    expect(matchLabels(["Signup", "Reg Done", "Bank Acc", "Selfie", "Disbursed"], screens)).toEqual({
+      Signup: "s0",
+      "Reg Done": "s1",
+      "Bank Acc": "s2",
+      Selfie: "s3",
+      Disbursed: null,
+    });
+  });
+
+  it("reads percentages written with %", () => {
+    const rows = expandRateColumns(parseCsv("Month,Visits,Signup / Visits,Paid / Signup\nJan 2026,1000,40%,25%\n"));
+    expect(rows[0]).toEqual({ Month: "Jan 2026", Visits: "1000", Signup: "400", Paid: "100" });
   });
 });

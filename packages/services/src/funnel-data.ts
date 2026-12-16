@@ -176,9 +176,18 @@ export function guessMapping(headers: string[], rows: Record<string, string>[]):
   const numeric = headers.filter(
     (h) => !used.has(h) && sample.some((r) => r[h]) && sample.every((r) => !r[h] || !Number.isNaN(parseNum(r[h]))),
   );
-  const text = headers.filter((h) => !used.has(h) && !numeric.includes(h));
+  // A text column with one value throughout (e.g. a flag that is always "OTHER") says nothing.
+  const text = headers.filter(
+    (h) => !used.has(h) && !numeric.includes(h) && (SEGMENT.test(h) || new Set(rows.map((r) => (r[h] ?? "").trim())).size > 1),
+  );
   const segment = text.find((h) => SEGMENT.test(h)) ?? null;
   const stepCandidates = text.filter((h) => h !== segment);
+  // Three or more count columns (not "Android | iOS | Web") is one column per step: any text
+  // column then splits people into groups, like a persona or app version.
+  const stepColumn = stepCandidates.find((h) => /step|stage|event|screen|funnel|measure names/i.test(h));
+  if (!stepColumn && numeric.filter((h) => !platformHeader(h)).length >= 3) {
+    return { format: "wide", steps: numeric, date, platform, segment: segment ?? stepCandidates[0] ?? null, variant };
+  }
   if (stepCandidates.length >= 1 && numeric.length >= 1) {
     const step = stepCandidates.find((h) => /step|stage|event|screen|funnel|measure names/i.test(h)) ?? stepCandidates[0]!;
     const platformColumns = numeric.filter((h) => platformHeader(h));
@@ -189,6 +198,109 @@ export function guessMapping(headers: string[], rows: Record<string, string>[]):
     return { format: "long", step, value, date, platform, segment, variant };
   }
   return { format: "wide", steps: numeric, date, platform, segment, variant };
+}
+
+/* ---------------- Rate sheets ---------------- */
+
+/** "0.68", "68%", "68.4 %" → 0.68 / 0.684; blanks and text → NaN. */
+export function parseRate(v: string | undefined): number {
+  const raw = String(v ?? "").replace(/[,\s]/g, "");
+  if (!raw) return NaN;
+  const pct = raw.endsWith("%");
+  const n = Number(pct ? raw.slice(0, -1) : raw);
+  return Number.isFinite(n) ? (pct ? n / 100 : n) : NaN;
+}
+
+const wordsKey = (s: string) => nameKey(s).split(" ").filter(Boolean).map(stem);
+
+/**
+ * Sheets that give a starting count and step-to-step rates instead of counts, e.g.
+ * "Signup" = 162080, "Reg Done / Signups" = 0.68, "Unlocks / Reg Done" = 0.15, …
+ * Each "B / A" rate column becomes a count column "B" = count(A) × rate, row by row
+ * (A can itself come from another rate). Columns that can't be counts of people
+ * (unrelated percentages, averages such as ticket sizes) are left out.
+ * Other sheets come back unchanged.
+ */
+export function expandRateColumns(rows: Record<string, string>[]): Record<string, string>[] {
+  if (!rows.length) return rows;
+  const headers = Object.keys(rows[0]!);
+  const filled = (h: string) => rows.filter((r) => (r[h] ?? "").trim() !== "");
+  const isRate = (h: string) => {
+    const parts = h.split("/").map((x) => x.trim());
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+    const vals = filled(h).map((r) => parseRate(r[h]));
+    return vals.length > 0 && vals.every((n) => n >= 0 && n <= 10);
+  };
+  const rates = headers.filter(isRate);
+  if (rates.length < 2) return rows;
+
+  const numeric = (h: string) => filled(h).length > 0 && filled(h).every((r) => !Number.isNaN(parseRate(r[h])));
+  /** Whole numbers, some of them big: a count of people. */
+  const isCount = (h: string) =>
+    !rates.includes(h) && numeric(h) && filled(h).every((r) => Number.isInteger(parseRate(r[h]))) && filled(h).some((r) => parseRate(r[h]) > 10);
+  const counts = headers.filter(isCount);
+  const text = headers.filter((h) => !rates.includes(h) && !numeric(h));
+
+  // Resolve each rate's denominator to a count column or an earlier rate's step, in any order.
+  const known: { label: string; key: string[]; from: string | null; source: string; parent: string | null }[] = counts.map((h) => ({
+    label: h.trim(),
+    key: wordsKey(h),
+    from: h,
+    source: h,
+    parent: null,
+  }));
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((w, i) => w === b[i]);
+  const prefix = (a: string[], b: string[]) => a.length > 0 && b.length > 0 && a.slice(0, Math.min(a.length, b.length)).every((w, i) => w === b[i]);
+  const find = (name: string) => {
+    const k = wordsKey(name);
+    return known.find((n) => same(n.key, k)) ?? known.find((n) => prefix(n.key, k));
+  };
+  let pending = [...rates];
+  for (let pass = 0; pending.length && pass < rates.length + 1; pass++) {
+    const next: string[] = [];
+    for (const h of pending) {
+      const [num, den] = h.split("/").map((x) => x.trim()) as [string, string];
+      const parent = find(den);
+      if (!parent) {
+        next.push(h);
+        continue;
+      }
+      if (known.some((n) => same(n.key, wordsKey(num)))) continue; // the sheet already has that count
+      known.push({ label: num, key: wordsKey(num), from: null, source: h, parent: parent.label });
+    }
+    if (next.length === pending.length) break;
+    pending = next;
+  }
+
+  const derived = known.filter((n) => n.parent !== null);
+  if (!derived.length) return rows;
+  // Order: counts the rates start from, then each rate's step in column order. A step that
+  // branches off an earlier step and leads nowhere (e.g. "Experian / Reg Done") goes last.
+  const hasChild = (label: string) => derived.some((d) => d.parent === label);
+  const roots = known.filter((n) => n.parent === null && hasChild(n.label));
+  const main: typeof derived = [];
+  const side: typeof derived = [];
+  for (const d of derived) {
+    const last = main.at(-1)?.label ?? roots.at(-1)?.label;
+    (d.parent === last || hasChild(d.label) ? main : side).push(d);
+  }
+  const otherCounts = known.filter((n) => n.parent === null && !hasChild(n.label));
+  const order = [...roots, ...main, ...side, ...otherCounts];
+
+  return rows.map((r) => {
+    const value = new Map<string, number>();
+    for (const n of known) {
+      if (n.parent === null) value.set(n.label, parseRate(r[n.from!]));
+    }
+    for (const d of derived) value.set(d.label, (value.get(d.parent!) ?? NaN) * parseRate(r[d.source]));
+    const out: Record<string, string> = {};
+    for (const h of text) out[h] = r[h] ?? "";
+    for (const n of order) {
+      const v = value.get(n.label)!;
+      out[n.label] = Number.isFinite(v) ? String(Math.round(v)) : "";
+    }
+    return out;
+  });
 }
 
 /** Column added to Google Sheets data: the tab each row came from. */
@@ -281,7 +393,19 @@ export const nameKey = (s: string) =>
 export function matchLabels(labels: string[], screens: { id: string; name: string }[]): Record<string, string | null> {
   const byKey = new Map<string, string>();
   for (const s of screens) if (!byKey.has(nameKey(s.name))) byKey.set(nameKey(s.name), s.id);
-  return Object.fromEntries(labels.map((l) => [l, byKey.get(nameKey(l)) ?? null]));
+  const words = screens.map((s) => ({ id: s.id, w: nameKey(s.name).split(" ").filter(Boolean).map(stem) }));
+  // Short forms: "Signup" ≈ "Signups", "Reg Done" ≈ "Registration done", "Bank Acc" ≈ "Bank account".
+  const loose = (label: string) => {
+    const lw = nameKey(label).split(" ").filter(Boolean).map(stem);
+    if (!lw.length) return null;
+    const same = words.filter((s) => s.w.length === lw.length && s.w.every((w, i) => w === lw[i]));
+    if (same.length === 1) return same[0]!.id;
+    const near = words.filter(
+      (s) => s.w.length === lw.length && s.w.every((w, i) => Math.min(w.length, lw[i]!.length) >= 2 && (w.startsWith(lw[i]!) || lw[i]!.startsWith(w))),
+    );
+    return near.length === 1 ? near[0]!.id : null;
+  };
+  return Object.fromEntries(labels.map((l) => [l, byKey.get(nameKey(l)) ?? loose(l)]));
 }
 
 /* ---------------- Funnels ---------------- */
