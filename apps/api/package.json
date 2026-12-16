@@ -17,6 +17,7 @@
     "@loupe/db": "workspace:*",
     "@loupe/jobs": "workspace:*",
     "@loupe/services": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "better-auth": "^1.7.29",
     "bullmq": "^6.7.10",
     "drizzle-orm": "^0.45.4",

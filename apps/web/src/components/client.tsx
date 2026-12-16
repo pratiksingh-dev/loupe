@@ -159,7 +159,7 @@ export function DeleteAccount() {
 }
 
 /** Read-only text with a copy button (invite links). */
-export function CopyField({ value }: { value: string }) {
+export function CopyField({ value, label = "Invite link" }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -167,7 +167,7 @@ export function CopyField({ value }: { value: string }) {
         readOnly
         value={value}
         onFocus={(e) => e.currentTarget.select()}
-        aria-label="Invite link"
+        aria-label={label}
         className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2.5 font-mono text-[11px] text-muted outline-none"
       />
       <button
@@ -175,7 +175,7 @@ export function CopyField({ value }: { value: string }) {
         onClick={async () => {
           await navigator.clipboard.writeText(value);
           setCopied(true);
-          toast.success("Link copied.");
+          toast.success(`${label} copied.`);
           setTimeout(() => setCopied(false), 1500);
         }}
         className={buttonClass("secondary", "sm")}

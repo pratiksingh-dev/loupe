@@ -39,6 +39,7 @@ import { loadConfig, type ApiConfig } from "./config.js";
 import { HttpError } from "./http-error.js";
 import { changed } from "./live.js";
 import { need, registerProductRoutes } from "./routes.js";
+import { registerMcp, registerMcpAccountRoutes } from "./mcp.js";
 
 export interface AppDeps {
   db?: Db; // optional so the app boots (and status works) without a database
@@ -201,8 +202,13 @@ export async function buildApp(deps: AppDeps = {}) {
     }
   });
 
+  /* ---------- MCP server (Loupe in Claude) ---------- */
+  const mcpDeps = { config, db: () => services().db, version: deps.version ?? "dev" };
+  await registerMcp(app, mcpDeps);
+
   /* ---------- signed-in routes ---------- */
   await app.register(async (r) => {
+    registerMcpAccountRoutes(r, mcpDeps);
     r.addHook("onRequest", requireUser);
     // Pages poll /v1/live and refresh when someone else changed something.
     r.addHook("onResponse", async (req, reply) => {

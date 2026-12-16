@@ -356,3 +356,40 @@ export const notifications = pgTable("notifications", {
   readAt: timestamp("read_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [index("notifications_user").on(t.userId, t.createdAt)]);
+
+/* ---------- Loupe as an OAuth server, for MCP clients such as Claude ---------- */
+
+/** Apps that registered themselves (OAuth dynamic client registration), e.g. Claude. */
+export const oauthClients = pgTable("oauth_clients", {
+  id: text("id").primaryKey(), // the client_id handed out
+  name: text("name").notNull(),
+  redirectUris: jsonb("redirect_uris").notNull(), // string[]
+  createdAt: createdAt(),
+});
+
+/** One-time authorization codes, valid for minutes. Only their hash is stored. */
+export const oauthCodes = pgTable("oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  orgId: orgId(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  resource: text("resource"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: createdAt(),
+});
+
+/** A connected app: an access token (short-lived) and a refresh token, both stored hashed. */
+export const oauthTokens = pgTable("oauth_tokens", {
+  id: id(),
+  clientId: text("client_id").notNull().references(() => oauthClients.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  orgId: orgId(),
+  accessHash: text("access_hash").notNull(),
+  accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }).notNull(),
+  refreshHash: text("refresh_hash").notNull(),
+  refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }).notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index("oauth_tokens_access").on(t.accessHash), index("oauth_tokens_refresh").on(t.refreshHash), index("oauth_tokens_user").on(t.userId)]);

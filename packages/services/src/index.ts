@@ -14,3 +14,5 @@ export * from "./collab.js";
 export * from "./demo.js";
 export * from "./builder.js";
 export * from "./experiments.js";
+export * from "./mcp-auth.js";
+export * from "./assistant.js";

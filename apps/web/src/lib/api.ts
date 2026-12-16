@@ -64,6 +64,11 @@ export interface Me {
   unread: number;
   overview: { figmaConnected: boolean; integrations: number; files: number; flows: number };
 }
+export interface McpConnections {
+  /** The connector URL to paste into Claude. */
+  url: string;
+  connections: { id: string; app: string; workspace: string; orgId: string; createdAt: string; lastUsedAt: string | null }[];
+}
 export interface Integration {
   id: string;
   adapterId: string;

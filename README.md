@@ -14,6 +14,7 @@ Live product numbers on your design flows.
 - **Ideas** – a hypothesis on a step; once shipped, Loupe compares conversion to the next step 14 days before vs after.
 - **Research** – paste or upload notes (CSV); each is matched to the step it is most likely about.
 - **Team** – roles (owner, admin, editor, viewer), invite links, several workspaces per person, comments with @mentions, notifications, an activity feed, and live updates with presence.
+- **Loupe in Claude (MCP)** – people add Loupe to their own Claude as a custom connector (Settings → Connectors → Add custom connector, URL `<API URL>/mcp`) and chat about their flows. Read-only tools: `list_flows`, `get_flow`, `get_funnel`, `get_step`, `list_experiments`, `search_research`, `recent_activity`. Sign-in is OAuth 2.1 with dynamic client registration and PKCE; the person picks a workspace on Loupe's consent page (`/oauth/authorize`) and can disconnect from Integrations. Tokens are stored hashed (access 1 hour, refresh 30 days, rotated on use). Needs `PUBLIC_API_URL` (or Render's `RENDER_EXTERNAL_URL`) and `WEB_URL` to be the public addresses.
 - **Sample data** – "Add sample data" on Home (or `LOUPE_DEV_SEED=true` locally) creates a lending app with 60 days of numbers.
 
 ## Architecture

@@ -183,6 +183,119 @@ describe("api with database", () => {
     expect((await app.inject({ method: "GET", url: "/v1/flows", headers: as(ada.cookie) })).json().flows).toEqual([]);
   });
 
+  it("connects Claude over OAuth (PKCE) and answers MCP tool calls about flows", async () => {
+    const { createHash } = await import("node:crypto");
+    const ada = await signUp("ada@test.dev");
+    await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) });
+
+    // Discovery
+    expect((await app.inject({ method: "GET", url: "/.well-known/oauth-protected-resource/mcp" })).json()).toMatchObject({
+      resource: "https://api.test/mcp",
+      authorization_servers: ["https://api.test"],
+    });
+    const meta = (await app.inject({ method: "GET", url: "/.well-known/oauth-authorization-server" })).json();
+    expect(meta.authorization_endpoint).toBe(`${WEB}/oauth/authorize`);
+    const unauth = await app.inject({ method: "POST", url: "/mcp", payload: {} });
+    expect(unauth.statusCode).toBe(401);
+    expect(unauth.headers["www-authenticate"]).toContain('resource_metadata="https://api.test/.well-known/oauth-protected-resource/mcp"');
+
+    // Registration
+    expect((await app.inject({ method: "POST", url: "/oauth/register", payload: { redirect_uris: ["http://evil.example/cb"] } })).statusCode).toBe(400);
+    const reg = await app.inject({ method: "POST", url: "/oauth/register", payload: { client_name: "Claude", redirect_uris: ["https://claude.test/api/mcp/auth_callback"] } });
+    expect(reg.statusCode).toBe(201);
+    const clientId = reg.json().client_id as string;
+
+    // Consent (signed in on the web app)
+    const verifier = "v".repeat(20) + "-verifier-for-tests-0123456789";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const params = {
+      client_id: clientId,
+      redirect_uri: "https://claude.test/api/mcp/auth_callback",
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "xyz",
+      resource: "https://api.test/mcp",
+    };
+    const req = await app.inject({ method: "GET", url: `/v1/oauth-server/request?${new URLSearchParams(params)}`, headers: as(ada.cookie) });
+    expect(req.json()).toMatchObject({ app: "Claude", redirectHost: "claude.test", errorRedirect: null });
+    const badRedirect = await app.inject({ method: "GET", url: `/v1/oauth-server/request?${new URLSearchParams({ ...params, redirect_uri: "https://evil.test/cb" })}`, headers: as(ada.cookie) });
+    expect(badRedirect.statusCode).toBe(400);
+    const denied = (await app.inject({ method: "POST", url: "/v1/oauth-server/approve", headers: as(ada.cookie), payload: { ...params, decision: "deny" } })).json();
+    expect(denied.redirect).toContain("error=access_denied");
+    const approved = (await app.inject({ method: "POST", url: "/v1/oauth-server/approve", headers: as(ada.cookie), payload: { ...params, decision: "allow" } })).json();
+    const back = new URL(approved.redirect);
+    expect(back.searchParams.get("state")).toBe("xyz");
+    const code = back.searchParams.get("code")!;
+
+    // Token exchange: wrong verifier fails and burns the code
+    const form = (o: Record<string, string>) => ({
+      method: "POST" as const,
+      url: "/oauth/token",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams(o).toString(),
+    });
+    const bad = await app.inject(form({ grant_type: "authorization_code", code, client_id: clientId, redirect_uri: params.redirect_uri, code_verifier: "wrong".repeat(10) }));
+    expect(bad.json().error).toBe("invalid_grant");
+    const again = (await app.inject({ method: "POST", url: "/v1/oauth-server/approve", headers: as(ada.cookie), payload: { ...params, decision: "allow" } })).json();
+    const code2 = new URL(again.redirect).searchParams.get("code")!;
+    const tok = await app.inject(form({ grant_type: "authorization_code", code: code2, client_id: clientId, redirect_uri: params.redirect_uri, code_verifier: verifier }));
+    expect(tok.statusCode).toBe(200);
+    const { access_token, refresh_token } = tok.json();
+    expect((await app.inject(form({ grant_type: "authorization_code", code: code2, client_id: clientId, code_verifier: verifier }))).statusCode).toBe(400);
+
+    // MCP
+    const rpc = (token: string, method: string, p: unknown = {}, id = 1) =>
+      app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
+        payload: { jsonrpc: "2.0", id, method, params: p },
+      });
+    const init = await rpc(access_token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+    expect(init.statusCode).toBe(200);
+    expect(init.json().result.serverInfo.name).toBe("loupe");
+    const tools = (await rpc(access_token, "tools/list")).json().result.tools.map((t: { name: string }) => t.name);
+    expect(tools).toEqual(expect.arrayContaining(["list_flows", "get_flow", "get_funnel", "get_step", "list_experiments", "search_research", "recent_activity"]));
+    const call = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+      const r = (await rpc(token, "tools/call", { name, arguments: args })).json().result;
+      return { isError: !!r.isError, data: r.isError ? r.content[0].text : JSON.parse(r.content[0].text) };
+    };
+    const flows = (await call(access_token, "list_flows")).data;
+    const loan = flows.find((f: { name: string }) => f.name === "Loan application");
+    expect(loan.url).toBe(`${WEB}/flows/${loan.id}`);
+    expect(loan.last30Days.conversionPct).toBeTypeOf("number");
+    const flow = (await call(access_token, "get_flow", { flow_id: loan.id })).data;
+    expect(flow.mainPath.length).toBeGreaterThan(2);
+    const funnel = (await call(access_token, "get_funnel", { flow_id: loan.id, days: 14, platform: "android" })).data;
+    expect(funnel).toMatchObject({ hasNumbers: true });
+    expect(funnel.funnel.steps[0].users).toBeGreaterThan(0);
+    const step = (await call(access_token, "get_step", { flow_id: loan.id, step_id: flow.mainPath[1].stepId })).data;
+    expect(step.step).toBe(flow.mainPath[1].name);
+    expect((await call(access_token, "get_flow", { flow_id: "00000000-0000-0000-0000-000000000000" })).isError).toBe(true);
+    expect(Array.isArray((await call(access_token, "search_research", { query: "a" })).data.notes)).toBe(true);
+    expect(Array.isArray((await call(access_token, "list_experiments")).data)).toBe(true);
+    expect((await call(access_token, "recent_activity")).data.length).toBeGreaterThan(0);
+
+    // Refresh rotates both tokens: the new access token works, the old one and the old refresh token stop.
+    const ref = await app.inject(form({ grant_type: "refresh_token", refresh_token, client_id: clientId }));
+    expect(ref.statusCode).toBe(200);
+    expect((await rpc(access_token, "tools/list")).statusCode).toBe(401);
+    const fresh = ref.json().access_token;
+    expect((await rpc(fresh, "tools/list")).statusCode).toBe(200);
+    expect((await app.inject(form({ grant_type: "refresh_token", refresh_token, client_id: clientId }))).statusCode).toBe(400);
+
+    // Connected apps list and revoke
+    const conns = (await app.inject({ method: "GET", url: "/v1/mcp/connections", headers: as(ada.cookie) })).json();
+    expect(conns.url).toBe("https://api.test/mcp");
+    expect(conns.connections).toHaveLength(1);
+    expect(conns.connections[0]).toMatchObject({ app: "Claude" });
+    const bob = await signUp("bob@test.dev", "Bob Builder");
+    expect((await app.inject({ method: "DELETE", url: `/v1/mcp/connections/${conns.connections[0].id}`, headers: as(bob.cookie) })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/v1/mcp/connections/${conns.connections[0].id}`, headers: as(ada.cookie) })).statusCode).toBe(200);
+    expect((await rpc(fresh, "tools/list")).statusCode).toBe(401);
+  });
+
   it("adds sample data, serves numbers, and imports a CSV onto a flow", async () => {
     const ada = await signUp("ada@test.dev");
     expect((await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) })).statusCode).toBe(200);

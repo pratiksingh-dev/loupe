@@ -487,3 +487,7 @@ export async function updateExperimentAction(formData: FormData) {
 export async function deleteExperimentAction(formData: FormData) {
   await run(safeBack(str(formData, "back"), "/flows"), () => post(`/v1/experiments/${str(formData, "id")}`, undefined, "DELETE"), "A/B test removed.");
 }
+
+export async function revokeMcpAction(formData: FormData) {
+  await run("/integrations#claude", () => post(`/v1/mcp/connections/${str(formData, "id")}`, undefined, "DELETE"), "Disconnected.");
+}
