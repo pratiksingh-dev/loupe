@@ -287,7 +287,7 @@ export async function deleteIdeaAction(formData: FormData) {
 /* ---------------- research ---------------- */
 
 export async function addNoteAction(formData: FormData) {
-  const back = safeBack(str(formData, "back"), "/research");
+  const back = safeBack(str(formData, "back"), "/research/notes");
   await run(
     back,
     () =>
@@ -301,10 +301,10 @@ export async function addNoteAction(formData: FormData) {
 
 export async function importNotesAction(formData: FormData) {
   const file = formData.get("file");
-  if (!(file instanceof File) || file.size === 0) redirect("/research" + q({ error: "Choose a CSV file first." }));
+  if (!(file instanceof File) || file.size === 0) redirect("/research/notes" + q({ error: "Choose a CSV file first." }));
   const csv = await file.text();
   await run(
-    "/research",
+    "/research/notes",
     () => api<{ added: number; suggested: number }>("/v1/research/import", { method: "POST", body: JSON.stringify({ csv, source: str(formData, "source") || null }) }),
     (r) => `Imported ${r.added} notes; ${r.suggested} have a suggested step to confirm.`,
   );
@@ -313,11 +313,11 @@ export async function importNotesAction(formData: FormData) {
 export async function linkNoteAction(formData: FormData) {
   const raw = str(formData, "nodeId");
   const nodeId = raw === "keep" ? "keep" : raw || null;
-  await run(safeBack(str(formData, "back"), "/research"), () => post(`/v1/research/${str(formData, "id")}/link`, { nodeId }), nodeId ? "Linked." : "Unlinked.");
+  await run(safeBack(str(formData, "back"), "/research/notes"), () => post(`/v1/research/${str(formData, "id")}/link`, { nodeId }), nodeId ? "Linked." : "Unlinked.");
 }
 
 export async function deleteNoteAction(formData: FormData) {
-  await run(safeBack(str(formData, "back"), "/research"), () => post(`/v1/research/${str(formData, "id")}`, undefined, "DELETE"), "Note deleted.");
+  await run(safeBack(str(formData, "back"), "/research/notes"), () => post(`/v1/research/${str(formData, "id")}`, undefined, "DELETE"), "Note deleted.");
 }
 
 /* ---------------- comments & notifications ---------------- */

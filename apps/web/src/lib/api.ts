@@ -397,3 +397,121 @@ export interface Notification {
 
 export const getMe = () => api<Me>("/v1/me");
 export const getServerConfig = () => api<ServerConfig>("/v1/config", { allowAnonymous: true });
+
+/* ---------- research studies and requests ---------- */
+
+export type StudyType = "interviews" | "usability" | "benchmarking" | "survey" | "field_visit" | "analytics" | "other";
+export type StudyStatus = "planned" | "in_progress" | "published";
+export type SourceKind = "video" | "audio" | "figjam" | "sheet" | "doc" | "slides" | "link" | "other";
+export interface StudySource {
+  id: string;
+  kind: SourceKind;
+  title: string;
+  url: string | null;
+  note: string | null;
+}
+export interface StudyEvidence {
+  sourceId: string | null;
+  label: string | null;
+  at: string | null;
+  quote: string | null;
+}
+export interface StudyFinding {
+  id: string;
+  statement: string;
+  detail: string | null;
+  flowId: string | null;
+  nodeId: string | null;
+  evidence: StudyEvidence[];
+}
+export interface StudySuggestion {
+  id: string;
+  text: string;
+  findingId: string | null;
+  status: "new" | "in_design" | "shipped" | "dropped";
+}
+export interface StudyMetric {
+  id: string;
+  label: string;
+  value: string;
+  note: string | null;
+}
+export interface StudyLinkView {
+  flowId: string;
+  flowName: string;
+  nodeId: string | null;
+  nodeName: string | null;
+}
+export interface StudySummary {
+  id: string;
+  title: string;
+  type: StudyType;
+  status: StudyStatus;
+  startDate: string | null;
+  endDate: string | null;
+  featureName: string | null;
+  researcher: { id: string; name: string } | null;
+  flows: { id: string; name: string }[];
+  counts: { sources: number; findings: number; suggestions: number };
+  topFindings: string[];
+  isSample: boolean;
+  updatedAt: string;
+}
+export interface Study {
+  id: string;
+  title: string;
+  type: StudyType;
+  status: StudyStatus;
+  objective: string | null;
+  process: string | null;
+  researcherId: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  featureName: string | null;
+  links: { flowId: string; nodeId: string | null }[];
+  sources: StudySource[];
+  findings: StudyFinding[];
+  suggestions: StudySuggestion[];
+  metrics: StudyMetric[];
+  isSample: boolean;
+  updatedAt: string;
+  researcher: { id: string; name: string } | null;
+  request: { id: string; question: string; requestedBy: string | null } | null;
+  linkViews: StudyLinkView[];
+  findingSteps: Record<string, StudyLinkView | null>;
+}
+export interface ResearchOptions {
+  steps: StepChoice[];
+  members: { id: string; name: string }[];
+  ai: boolean;
+}
+export type RequestType = "usability" | "interviews" | "benchmarking" | "survey" | "field_visit" | "not_sure";
+export type RequestStatus = "new" | "planned" | "in_progress" | "done" | "declined";
+export interface ResearchRequest {
+  id: string;
+  type: RequestType;
+  question: string;
+  decision: string | null;
+  context: string | null;
+  flowId: string | null;
+  flowName: string | null;
+  stepNames: string[];
+  featureName: string | null;
+  neededBy: string | null;
+  priority: "low" | "normal" | "high";
+  status: RequestStatus;
+  requester: string | null;
+  assignee: string | null;
+  assigneeId: string | null;
+  studyId: string | null;
+  studyTitle: string | null;
+  createdAt: string;
+}
+export interface StepResearch {
+  studyId: string;
+  title: string;
+  type: StudyType;
+  status: StudyStatus;
+  endDate: string | null;
+  findings: { id: string; statement: string; quote: string | null }[];
+}

@@ -60,6 +60,12 @@ services:
         sync: false # e.g. "Loupe <you@gmail.com>" — must be a sender verified in Brevo
       - key: FIGMA_SIGNIN
         sync: false # optional: "false" hides "Continue with Figma" (e.g. while the Figma app is in Draft)
+      - key: AI_API_KEY
+        sync: false # optional: free Groq key (console.groq.com) — turns on "Draft findings with AI"
+      - key: AI_BASE_URL
+        sync: false # optional: any OpenAI-compatible API; default https://api.groq.com/openai/v1
+      - key: AI_MODEL
+        sync: false # optional: default llama-3.3-70b-versatile
 
   - type: keyvalue
     name: loupe-redis

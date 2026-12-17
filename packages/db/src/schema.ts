@@ -426,3 +426,102 @@ export const flowMetrics = pgTable("flow_metrics", {
   day: date("day", { mode: "string" }).notNull(),
   value: doublePrecision("value").notNull(),
 }, (t) => [primaryKey({ columns: [t.importId, t.name, t.day] }), index("flow_metrics_flow").on(t.flowId)]);
+
+/* ---------------- Research: studies and requests ---------------- */
+
+export const studyType = pgEnum("study_type", ["interviews", "usability", "benchmarking", "survey", "field_visit", "analytics", "other"]);
+export const studyStatus = pgEnum("study_status", ["planned", "in_progress", "published"]);
+
+/** Where a study's material lives: interview videos, audio, FigJam boards, sheets, docs… */
+export interface StudySource {
+  id: string;
+  kind: "video" | "audio" | "figjam" | "sheet" | "doc" | "slides" | "link" | "other";
+  title: string;
+  url: string | null;
+  /** e.g. "8 videos, 5h 40m", "142 stickies" */
+  note: string | null;
+}
+/** A moment in the material that backs a finding: "P4 at 14:32", a quote, a FigJam cluster. */
+export interface StudyEvidence {
+  sourceId: string | null;
+  label: string | null;
+  at: string | null;
+  quote: string | null;
+}
+export interface StudyFinding {
+  id: string;
+  statement: string;
+  detail: string | null;
+  flowId: string | null;
+  nodeId: string | null;
+  evidence: StudyEvidence[];
+}
+export interface StudySuggestion {
+  id: string;
+  text: string;
+  findingId: string | null;
+  status: "new" | "in_design" | "shipped" | "dropped";
+}
+export interface StudyMetric {
+  id: string;
+  label: string;
+  value: string;
+  note: string | null;
+}
+/** A flow (and optionally one step of it) a study is about. */
+export interface StudyLink {
+  flowId: string;
+  nodeId: string | null;
+}
+
+/**
+ * One piece of research, written up the same way whatever the method:
+ * objective → process → data points (links to the real material) → findings → suggestions → associated data.
+ */
+export const studies = pgTable("studies", {
+  id: id(),
+  orgId: orgId(),
+  title: text("title").notNull(),
+  type: studyType("type").notNull(),
+  status: studyStatus("status").notNull().default("planned"),
+  objective: text("objective"),
+  process: text("process"),
+  researcherId: text("researcher_id").references(() => users.id, { onDelete: "set null" }),
+  startDate: date("start_date", { mode: "string" }),
+  endDate: date("end_date", { mode: "string" }),
+  /** For research about something not built yet. */
+  featureName: text("feature_name"),
+  links: jsonb("links").$type<StudyLink[]>().notNull().default([]),
+  sources: jsonb("sources").$type<StudySource[]>().notNull().default([]),
+  findings: jsonb("findings").$type<StudyFinding[]>().notNull().default([]),
+  suggestions: jsonb("suggestions").$type<StudySuggestion[]>().notNull().default([]),
+  metrics: jsonb("metrics").$type<StudyMetric[]>().notNull().default([]),
+  isSample: boolean("is_sample").notNull().default(false),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index("studies_org").on(t.orgId, t.updatedAt)]);
+
+export const researchRequestType = pgEnum("research_request_type", ["usability", "interviews", "benchmarking", "survey", "field_visit", "not_sure"]);
+export const researchRequestStatus = pgEnum("research_request_status", ["new", "planned", "in_progress", "done", "declined"]);
+
+/** A PM or designer asking the research team for a study. */
+export const researchRequests = pgTable("research_requests", {
+  id: id(),
+  orgId: orgId(),
+  type: researchRequestType("type").notNull(),
+  question: text("question").notNull(),
+  decision: text("decision"),
+  context: text("context"),
+  flowId: uuid("flow_id").references(() => flows.id, { onDelete: "set null" }),
+  nodeIds: jsonb("node_ids").$type<string[]>().notNull().default([]),
+  featureName: text("feature_name"),
+  neededBy: date("needed_by", { mode: "string" }),
+  priority: text("priority").notNull().default("normal"),
+  status: researchRequestStatus("status").notNull().default("new"),
+  requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
+  assigneeId: text("assignee_id").references(() => users.id, { onDelete: "set null" }),
+  studyId: uuid("study_id").references(() => studies.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index("research_requests_org").on(t.orgId, t.status)]);

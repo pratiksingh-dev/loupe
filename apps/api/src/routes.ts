@@ -61,6 +61,20 @@ import {
   previewImport,
   pruneStaleImports,
   removeMember,
+  aiConfigFromEnv,
+  aiEnabled,
+  createRequest,
+  createSampleResearch,
+  createStudy,
+  deleteStudy,
+  draftFindings,
+  getStudy,
+  listRequests,
+  listStudies,
+  researchForStep,
+  startStudyFromRequest,
+  updateRequest,
+  updateStudy,
   removeStepScreen,
   revokeInvite,
   saveApiKeyIntegration,
@@ -128,6 +142,7 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
   const orgId = (req: FastifyRequest) => req.ctx.workspace.orgId;
   const userId = (req: FastifyRequest) => req.ctx.user.id;
   const log = (req: FastifyRequest, summary: string, link?: string) => logActivity(db(), orgId(req), userId(req), summary, link);
+  const ai = aiConfigFromEnv();
 
   async function loadFlow(req: FastifyRequest, id: string) {
     const flow = await getFlow(db(), orgId(req), uuid.parse(id));
@@ -636,6 +651,160 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     const { id } = z.object({ id: uuid }).parse(req.params);
     if (!(await deleteNote(db(), orgId(req), id))) throw new HttpError(404, "Note not found");
     return { ok: true };
+  });
+
+  /* ---------------- studies and research requests ---------------- */
+
+  const StudyTypeIn = z.enum(["interviews", "usability", "benchmarking", "survey", "field_visit", "analytics", "other"]);
+  const StudyStatusIn = z.enum(["planned", "in_progress", "published"]);
+  const dateIn = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish();
+  const idIn = z.string().max(64).nullish();
+  const StudyIn = z.object({
+    title: z.string().max(200),
+    type: StudyTypeIn,
+    status: StudyStatusIn,
+    objective: z.string().max(5000).nullish(),
+    process: z.string().max(5000).nullish(),
+    researcherId: z.string().max(64).nullish(),
+    startDate: dateIn,
+    endDate: dateIn,
+    featureName: z.string().max(120).nullish(),
+    links: z.array(z.object({ flowId: uuid, nodeId: uuid.nullish().transform((v) => v ?? null) })).max(100).default([]),
+    sources: z
+      .array(
+        z.object({
+          id: idIn,
+          kind: z.enum(["video", "audio", "figjam", "sheet", "doc", "slides", "link", "other"]),
+          title: z.string().max(300).default(""),
+          url: z.string().max(2000).nullish().transform((v) => v ?? null),
+          note: z.string().max(300).nullish().transform((v) => v ?? null),
+        }),
+      )
+      .max(100)
+      .default([]),
+    findings: z
+      .array(
+        z.object({
+          id: idIn,
+          statement: z.string().max(1000).default(""),
+          detail: z.string().max(5000).nullish().transform((v) => v ?? null),
+          flowId: uuid.nullish().transform((v) => v ?? null),
+          nodeId: uuid.nullish().transform((v) => v ?? null),
+          evidence: z
+            .array(z.object({ sourceId: idIn, label: z.string().max(60).nullish(), at: z.string().max(20).nullish(), quote: z.string().max(1500).nullish() }))
+            .max(30)
+            .default([]),
+        }),
+      )
+      .max(100)
+      .default([]),
+    suggestions: z
+      .array(z.object({ id: idIn, text: z.string().max(1000).default(""), findingId: idIn.transform((v) => v ?? null), status: z.enum(["new", "in_design", "shipped", "dropped"]).default("new") }))
+      .max(100)
+      .default([]),
+    metrics: z
+      .array(z.object({ id: idIn, label: z.string().max(120).default(""), value: z.string().max(60).default(""), note: z.string().max(200).nullish().transform((v) => v ?? null) }))
+      .max(50)
+      .default([]),
+  });
+
+  r.get("/v1/studies", async (req) => {
+    const q = z.object({ type: StudyTypeIn.optional(), status: StudyStatusIn.optional(), flowId: uuid.optional(), q: z.string().max(200).optional() }).parse(req.query);
+    return { studies: await listStudies(db(), orgId(req), q) };
+  });
+
+  /** Everything the study editor and request form need to pick from. */
+  r.get("/v1/research/options", async (req) => {
+    const [steps, members] = await Promise.all([stepChoices(db(), orgId(req)), listMembers(db(), orgId(req))]);
+    return { steps, members: members.map((m) => ({ id: m.userId, name: m.name })), ai: aiEnabled(ai) };
+  });
+
+  r.get("/v1/studies/:id", async (req) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const study = await getStudy(db(), orgId(req), id);
+    if (!study) throw new HttpError(404, "Study not found");
+    return { study };
+  });
+
+  r.post("/v1/studies", { bodyLimit: MAX_UPLOAD }, async (req) => {
+    need(req, "editor");
+    return { study: await createStudy(db(), ws(req), userId(req), StudyIn.parse(req.body)) };
+  });
+
+  r.put("/v1/studies/:id", { bodyLimit: MAX_UPLOAD }, async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    await updateStudy(db(), ws(req), userId(req), id, StudyIn.parse(req.body));
+    return { ok: true };
+  });
+
+  r.delete("/v1/studies/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    if (!(await deleteStudy(db(), orgId(req), id))) throw new HttpError(404, "Study not found");
+    return { ok: true };
+  });
+
+  r.post("/v1/research/sample", async (req) => {
+    need(req, "editor");
+    return createSampleResearch(db(), ws(req), req.ctx.user);
+  });
+
+  r.get("/v1/flows/:id/steps/:nodeId/research", async (req) => {
+    const { nodeId } = z.object({ id: uuid, nodeId: uuid }).parse(req.params);
+    return { research: await researchForStep(db(), orgId(req), nodeId) };
+  });
+
+  /** Free AI: draft findings from pasted notes or a transcript. Nothing is saved. */
+  r.post("/v1/research/draft-findings", { bodyLimit: MAX_UPLOAD }, async (req) => {
+    need(req, "editor");
+    const body = z.object({ text: z.string().max(100_000), flowIds: z.array(uuid).max(20).default([]) }).parse(req.body);
+    const steps = (await stepChoices(db(), orgId(req))).filter((s) => !body.flowIds.length || body.flowIds.includes(s.flowId));
+    const draft = await draftFindings(ai, { text: body.text, steps: [...new Set(steps.map((s) => s.name))] });
+    const byName = new Map(steps.map((s) => [s.name.toLowerCase(), s]));
+    return {
+      findings: draft.findings.map((f) => {
+        const step = f.step ? byName.get(f.step.toLowerCase()) : undefined;
+        return { ...f, flowId: step?.flowId ?? null, nodeId: step?.nodeId ?? null };
+      }),
+      suggestions: draft.suggestions,
+    };
+  });
+
+  const RequestTypeIn = z.enum(["usability", "interviews", "benchmarking", "survey", "field_visit", "not_sure"]);
+  r.get("/v1/research/requests", async (req) => ({ requests: await listRequests(db(), orgId(req)) }));
+
+  r.post("/v1/research/requests", async (req) => {
+    const body = z
+      .object({
+        type: RequestTypeIn,
+        question: z.string().max(500),
+        decision: z.string().max(1000).nullish(),
+        context: z.string().max(3000).nullish(),
+        flowId: uuid.nullish(),
+        nodeIds: z.array(uuid).max(50).default([]),
+        featureName: z.string().max(120).nullish(),
+        neededBy: dateIn,
+        priority: z.enum(["low", "normal", "high"]).default("normal"),
+      })
+      .parse(req.body);
+    return { request: await createRequest(db(), ws(req), userId(req), body) };
+  });
+
+  r.patch("/v1/research/requests/:id", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = z
+      .object({ status: z.enum(["new", "planned", "in_progress", "done", "declined"]).optional(), assigneeId: z.string().max(64).nullish() })
+      .parse(req.body);
+    await updateRequest(db(), ws(req), userId(req), id, body);
+    return { ok: true };
+  });
+
+  r.post("/v1/research/requests/:id/start", async (req) => {
+    need(req, "editor");
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    return { study: await startStudyFromRequest(db(), ws(req), userId(req), id) };
   });
 
   /* ---------------- comments ---------------- */

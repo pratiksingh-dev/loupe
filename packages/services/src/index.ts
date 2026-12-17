@@ -17,3 +17,6 @@ export * from "./experiments.js";
 export * from "./mcp-auth.js";
 export * from "./assistant.js";
 export * from "./figma-plugin.js";
+export * from "./studies.js";
+export * from "./ai.js";
+export * from "./demo-research.js";

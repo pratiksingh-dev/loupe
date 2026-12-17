@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ArrowRight, BarChart3, BookOpen, ExternalLink, FlaskConical, Lightbulb, Pencil, X } from "lucide-react";
-import { api, ApiError, can, getMe, type Comment, type Experiment, type FigmaScreen, type FlowStep, type Idea, type Note, type StepDetail } from "@/lib/api";
+import { api, ApiError, can, getMe, type Comment, type Experiment, type FigmaScreen, type FlowStep, type Idea, type Note, type StepDetail, type StepResearch } from "@/lib/api";
 import { Badge, Card, Field, Input, ScreenThumb } from "@/components/ui";
 import { ConfirmSubmit, SubmitButton } from "@/components/client";
 import { Comments } from "@/components/comments";
@@ -21,6 +21,7 @@ import {
   updateIdeaAction,
 } from "../../../../product-actions";
 import { timeAgo } from "@/lib/utils";
+import { StudyTypeBadge } from "@/components/research";
 
 export const metadata: Metadata = { title: "Step" };
 
@@ -176,7 +177,7 @@ export default async function StepPage({ params }: { params: Promise<{ id: strin
     if (e instanceof ApiError && (e.status === 404 || e.status === 400)) notFound();
     throw e;
   }
-  const me = await getMe();
+  const [me, { research }] = await Promise.all([getMe(), api<{ research: StepResearch[] }>(`/v1/flows/${id}/steps/${nodeId}/research`)]);
   const editor = can(me.workspace.role, "editor");
   const { flow, step: d } = data;
   const back = `/flows/${flow.id}/steps/${nodeId}`;
@@ -500,6 +501,34 @@ export default async function StepPage({ params }: { params: Promise<{ id: strin
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <BookOpen className="size-4 text-muted" /> Research
           </h2>
+          {research.length > 0 && (
+            <ul className="mt-4 grid gap-3">
+              {research.map((r) => (
+                <li key={r.studyId} className="rounded-xl border border-border p-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StudyTypeBadge type={r.type} />
+                    {r.status !== "published" && <span className="text-[11px] text-muted">{r.status === "planned" ? "Planned" : "In progress"}</span>}
+                  </div>
+                  <Link href={`/research/studies/${r.studyId}`} className="mt-1.5 block text-sm font-medium hover:text-accent">
+                    {r.title}
+                  </Link>
+                  {r.findings.length > 0 && (
+                    <ul className="mt-2 grid gap-2">
+                      {r.findings.map((f) => (
+                        <li key={f.id} className="flex gap-2 text-sm">
+                          <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                          <div className="min-w-0">
+                            <p>{f.statement}</p>
+                            {f.quote && <p className="mt-0.5 font-serif text-xs italic text-muted">“{f.quote}”</p>}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           <ul className="mt-4 grid gap-3">
             {data.notes.map((n) => (
               <li key={n.id} className="border-l-2 border-accent/40 pl-3">
@@ -509,7 +538,7 @@ export default async function StepPage({ params }: { params: Promise<{ id: strin
                   {n.status === "suggested" && (
                     <>
                       {" · "}
-                      <Link href="/research?status=suggested" className="text-accent hover:underline">
+                      <Link href="/research/notes?status=suggested" className="text-accent hover:underline">
                         suggested, confirm
                       </Link>
                     </>
@@ -518,7 +547,12 @@ export default async function StepPage({ params }: { params: Promise<{ id: strin
               </li>
             ))}
           </ul>
-          {data.notes.length === 0 && <p className="mt-3 text-sm text-muted">No research linked to this step yet.</p>}
+          {data.notes.length === 0 && research.length === 0 && <p className="mt-3 text-sm text-muted">No research linked to this step yet.</p>}
+          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <Link href={`/research/requests/new?flowId=${flow.id}`} className="font-medium text-accent hover:underline">
+              Request research
+            </Link>
+          </div>
           {editor && (
             <details className="mt-4">
               <summary className="cursor-pointer text-sm font-medium text-accent">Add a note about this step</summary>

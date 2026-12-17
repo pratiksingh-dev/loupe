@@ -34,6 +34,8 @@ import {
   type Auth,
   type ServiceDeps,
   type Workspace,
+  aiConfigFromEnv,
+  aiEnabled,
 } from "@loupe/services";
 import { loadConfig, type ApiConfig } from "./config.js";
 import { HttpError } from "./http-error.js";
@@ -168,6 +170,7 @@ export async function buildApp(deps: AppDeps = {}) {
   /** What the server supports — the UI renders sign-in buttons and integration cards from this. */
   app.get("/v1/config", async () => ({
     auth: { enabled: !!auth, email: true, emailVerification, google: !!config.google, figma: !!config.figmaLogin },
+    ai: aiEnabled(aiConfigFromEnv()),
     adapters: registry
       .list()
       .map((meta) => ({ ...meta, configured: meta.auth !== "oauth" || !!config.oauthApps[meta.id] })),

@@ -450,6 +450,56 @@ describe("api with database", () => {
     expect((await call("GET", "/v1/figma-screens")).json().screens.length).toBeGreaterThan(5);
   });
 
+  it("runs the research hub: sample studies, editing, requests from anyone, and the step's research", async () => {
+    const ada = await signUp("ada@test.dev");
+    expect((await app.inject({ method: "POST", url: "/v1/research/sample", headers: as(ada.cookie) })).json()).toEqual({ created: 8 });
+    const studies = (await app.inject({ method: "GET", url: "/v1/studies?type=usability", headers: as(ada.cookie) })).json().studies;
+    expect(studies.map((s: { title: string }) => s.title)).toEqual(expect.arrayContaining(["KYC flow usability, round 2"]));
+    const kyc = studies.find((s: { title: string }) => s.title === "KYC flow usability, round 2");
+    const study = (await app.inject({ method: "GET", url: `/v1/studies/${kyc.id}`, headers: as(ada.cookie) })).json().study;
+    expect(study.findings).toHaveLength(3);
+
+    const opts = (await app.inject({ method: "GET", url: "/v1/research/options", headers: as(ada.cookie) })).json();
+    expect(opts).toMatchObject({ ai: false, members: [{ name: "Ada Lovelace" }] });
+    const pan = opts.steps.find((s: { name: string }) => s.name === "Upload PAN");
+    const onStep = (await app.inject({ method: "GET", url: `/v1/flows/${pan.flowId}/steps/${pan.nodeId}/research`, headers: as(ada.cookie) })).json();
+    expect(onStep.research[0].title).toBe("KYC flow usability, round 2");
+
+    // Edit: add a finding on Upload PAN and publish.
+    const put = await app.inject({
+      method: "PUT",
+      url: `/v1/studies/${kyc.id}`,
+      headers: as(ada.cookie),
+      payload: { ...study, findings: [...study.findings, { statement: "New finding", flowId: pan.flowId, nodeId: pan.nodeId, evidence: [] }] },
+    });
+    expect(put.statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: `/v1/studies/${kyc.id}`, headers: as(ada.cookie) })).json().study.findings).toHaveLength(4);
+
+    // Without an AI key, drafting explains it's off.
+    const draft = await app.inject({ method: "POST", url: "/v1/research/draft-findings", headers: as(ada.cookie), payload: { text: "P1: hello there this is some material that is long enough." } });
+    expect(draft.statusCode).toBe(400);
+    expect(draft.json().error).toMatch(/isn't set up/);
+
+    // A viewer can ask for research but not write studies.
+    const invite = (await app.inject({ method: "POST", url: "/v1/team/invites", headers: as(ada.cookie), payload: { role: "viewer" } })).json().invite;
+    const bob = await signUp("bob@test.dev", "Bob Builder");
+    await app.inject({ method: "POST", url: `/v1/invites/${invite.token}/accept`, headers: as(bob.cookie) });
+    expect((await app.inject({ method: "POST", url: "/v1/studies", headers: as(bob.cookie), payload: { title: "x", type: "other", status: "planned" } })).statusCode).toBe(403);
+    const ask = await app.inject({
+      method: "POST",
+      url: "/v1/research/requests",
+      headers: as(bob.cookie),
+      payload: { type: "benchmarking", question: "How do others show EMI?", featureName: "EMI calculator" },
+    });
+    expect(ask.statusCode).toBe(200);
+    const reqId = ask.json().request.id;
+    expect((await app.inject({ method: "POST", url: `/v1/research/requests/${reqId}/start`, headers: as(bob.cookie) })).statusCode).toBe(403);
+    const started = await app.inject({ method: "POST", url: `/v1/research/requests/${reqId}/start`, headers: as(ada.cookie) });
+    expect(started.statusCode).toBe(200);
+    const reqs = (await app.inject({ method: "GET", url: "/v1/research/requests", headers: as(bob.cookie) })).json().requests;
+    expect(reqs.find((r: { id: string }) => r.id === reqId)).toMatchObject({ status: "in_progress", requester: "Bob Builder" });
+  });
+
   it("invites a viewer who can comment but not change anything, and shows presence", async () => {
     const ada = await signUp("ada@test.dev");
     await app.inject({ method: "POST", url: "/v1/demo", headers: as(ada.cookie) });
