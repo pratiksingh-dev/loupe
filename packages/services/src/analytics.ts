@@ -81,6 +81,7 @@ export async function ensureSurface(db: Db, ws: Pick<Workspace, "orgId" | "proje
   const name = node.name.trim();
   // Sample screens never share numbers with real ones, whatever their names.
   const sample = await isSampleNode(db, node.id, node.linkedNodeId);
+  const board = await isBoardNode(db, node.id);
   let [surface] = sample
     ? []
     : await db
@@ -98,6 +99,14 @@ export async function ensureSurface(db: Db, ws: Pick<Workspace, "orgId" | "proje
               left join ${schema.designSources} ls on ls.id = l.source_id
               where m.surface_id = ${schema.productSurfaces.id}
                 and (s.external_key like ${`${DEMO_FILE_PREFIX}%`} or ls.external_key like ${`${DEMO_FILE_PREFIX}%`}))`,
+            // Steps built in Loupe are each their own step: one never takes over another's numbers by name.
+            ...(board
+              ? [sql`not exists (
+              select 1 from ${schema.mappings} m
+              join ${schema.designNodes} n on n.id = m.design_node_id
+              join ${schema.designSources} s on s.id = n.source_id
+              where m.surface_id = ${schema.productSurfaces.id} and m.label is null and s.external_key = ${BOARD_KEY})`]
+              : []),
           ),
         )
         .limit(1);
@@ -116,6 +125,15 @@ export async function ensureSurface(db: Db, ws: Pick<Workspace, "orgId" | "proje
     })
     .onConflictDoNothing();
   return surface!.id;
+}
+
+async function isBoardNode(db: Db, nodeId: string) {
+  const [row] = await db
+    .select({ key: schema.designSources.externalKey })
+    .from(schema.designNodes)
+    .innerJoin(schema.designSources, eq(schema.designSources.id, schema.designNodes.sourceId))
+    .where(eq(schema.designNodes.id, nodeId));
+  return row?.key === BOARD_KEY;
 }
 
 /** A screen of the sample data, or a step that shows one. */

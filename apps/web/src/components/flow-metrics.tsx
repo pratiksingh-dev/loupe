@@ -40,27 +40,35 @@ export function Sparkline({ values, className }: { values: number[]; className?:
   );
 }
 
-/** The flow's other numbers (ticket sizes, fees, side ratios), with change and a short history. */
+/** The flow's other numbers (ticket sizes, fees, side ratios) as one panel: value, change and a short history. */
 export function FlowMetricsRow({ metrics, versus, stepName }: { metrics: FlowMetric[]; versus: string; stepName: (id: string) => string | null }) {
   const shown = metrics.filter((m) => m.value != null);
   if (!shown.length) return null;
   return (
-    <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-      {shown.map((m) => {
-        const step = m.nodeId ? stepName(m.nodeId) : null;
-        return (
-          <Card key={m.name} className="flex items-end justify-between gap-2 p-4">
-            <div className="min-w-0">
+    <Card className="mb-6 overflow-hidden">
+      <div className="flex items-baseline justify-between gap-3 border-b border-border px-5 py-3">
+        <h2 className="text-sm font-semibold">Business metrics</h2>
+        <span className="text-xs text-muted">Change {versus}</span>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 [&>*]:border-b [&>*]:border-r [&>*]:border-border -mb-px -mr-px">
+        {shown.map((m) => {
+          const step = m.nodeId ? stepName(m.nodeId) : null;
+          return (
+            <div key={m.name} className="flex min-w-0 flex-col gap-1 px-5 py-3.5">
               <div className="truncate text-xs text-muted" title={step ? `${m.name} · on ${step}` : m.name}>
                 {m.name}
               </div>
-              <div className="mt-1 text-lg font-semibold tabular-nums tracking-tight">{fmtMetric(m, m.value)}</div>
-              <MetricChange m={m} label={versus} />
+              <div className="flex items-end justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-lg font-semibold leading-tight tabular-nums tracking-tight">{fmtMetric(m, m.value)}</div>
+                  <MetricChange m={m} label="" />
+                </div>
+                <Sparkline values={m.series.slice(-6).map((p) => p.value)} className="mb-0.5" />
+              </div>
             </div>
-            <Sparkline values={m.series.slice(-6).map((p) => p.value)} />
-          </Card>
-        );
-      })}
-    </div>
+          );
+        })}
+      </div>
+    </Card>
   );
 }

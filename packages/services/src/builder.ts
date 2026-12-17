@@ -250,6 +250,17 @@ export async function updateStep(db: Db, ws: Workspace, flowId: string, nodeId: 
         .from(schema.mappings)
         .where(and(eq(schema.mappings.surfaceId, m.surfaceId), isNull(schema.mappings.label)));
       if (Number(n) === 1) await db.update(schema.productSurfaces).set({ name: set.name }).where(eq(schema.productSurfaces.id, m.surfaceId));
+      else {
+        // Shared with another step (e.g. both were added under the same name): renamed, it becomes a step of its own.
+        const [fresh] = await db
+          .insert(schema.productSurfaces)
+          .values({ orgId: ws.orgId, projectId: ws.projectId, name: set.name })
+          .returning({ id: schema.productSurfaces.id });
+        await db
+          .update(schema.mappings)
+          .set({ surfaceId: fresh!.id })
+          .where(and(eq(schema.mappings.designNodeId, nodeId), eq(schema.mappings.surfaceId, m.surfaceId)));
+      }
     }
   }
 }

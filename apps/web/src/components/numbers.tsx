@@ -5,7 +5,7 @@ const nf = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
 export const fmtNum = (n: number | null | undefined, short = false) => (n == null ? "–" : short && n >= 10_000 ? compact.format(n) : nf.format(n));
-export const fmtPct = (n: number | null | undefined) => (n == null ? "–" : `${n.toFixed(n >= 10 || Number.isInteger(n) ? 0 : 1)}%`);
+export const fmtPct = (n: number | null | undefined) => (n == null ? "–" : `${n.toFixed(Math.abs(n) >= 10 ? 0 : 1)}%`);
 
 const PLATFORM_NAMES: Record<string, string> = { all: "All platforms", android: "Android", ios: "iOS", web: "Web" };
 export const platformName = (p: string) => PLATFORM_NAMES[p] ?? p.charAt(0).toUpperCase() + p.slice(1);

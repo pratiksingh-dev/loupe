@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { schema, type Db } from "@loupe/db";
 import { createTestDb } from "@loupe/db/testing";
 import { AdapterRegistry, parseFigmaFileKey, type DesignAdapter, type SheetAdapter, type SheetWorkbookDTO } from "@loupe/connectors";
@@ -24,6 +24,7 @@ import {
   listFigmaScreens,
   listFlows,
   moveStep,
+  nodeSurfaces,
   NEW_STEP,
   parseCsv,
   parseMonth,
@@ -161,6 +162,38 @@ describe("flow builder, Google Sheets and A/B tests", () => {
     ]);
     await deleteFlow(db, ws.orgId, copy.id);
     expect(await getFlow(db, ws.orgId, copy.id)).toBeUndefined();
+  });
+
+  it("gives every built step its own numbers, even when added under one name", async () => {
+    const { u, ws } = await setup();
+    const { id: flowId } = await createFlow(db, ws, u.id, { name: "Same names", steps: [{ name: "New step" }, { name: "New step" }] });
+    const flow = (await getFlow(db, ws.orgId, flowId))!;
+    const ids = flow.mainPath.map((s) => s.id);
+    const surfaces = await nodeSurfaces(db, ws.orgId, ids);
+    expect(new Set(ids.map((i) => surfaces.get(i))).size).toBe(2);
+  });
+
+  it("repairs steps that share numbers and sample rows left on a real step", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { u, ws } = await setup();
+    const { id: flowId } = await createFlow(db, ws, u.id, { name: "Broken", steps: [{ name: "Phone Number" }, { name: "KFS" }, { name: "Sign Agreement" }] });
+    const ids = (await getFlow(db, ws.orgId, flowId))!.mainPath.map((s) => s.id);
+    const surfaces = await nodeSurfaces(db, ws.orgId, ids);
+    const [phone, kfs, sign] = ids.map((i) => surfaces.get(i)!);
+    // The old state: KFS and Sign Agreement on one surface, sample rows next to real ones.
+    await db.update(schema.mappings).set({ surfaceId: kfs }).where(eq(schema.mappings.designNodeId, ids[2]!));
+    await db.update(schema.productSurfaces).set({ name: "New step" }).where(eq(schema.productSurfaces.id, kfs!));
+    await db.insert(schema.surfaceMetrics).values([
+      { orgId: ws.orgId, surfaceId: phone!, platform: "all", segment: "", day: "2026-11-01", users: 1000 },
+      { orgId: ws.orgId, surfaceId: phone!, platform: "android", segment: "Salaried", day: "2026-11-02", users: 50 },
+    ]);
+    const file = new URL("../../db/migrations/0011_repair_shared_steps.sql", import.meta.url);
+    await db.execute(sql.raw(readFileSync(file, "utf8")));
+    const after = await nodeSurfaces(db, ws.orgId, ids);
+    expect(new Set(ids.map((i) => after.get(i))).size).toBe(3);
+    expect(sign).toBeDefined();
+    const left = await db.select().from(schema.surfaceMetrics).where(eq(schema.surfaceMetrics.surfaceId, phone!));
+    expect(left.map((r) => r.platform)).toEqual(["all"]);
   });
 
   it("reads monthly Google Sheet tabs, maps columns to steps, A/B variants and keeps syncing", async () => {

@@ -186,34 +186,26 @@ export function Prototype(p: Props) {
   } else summary = <>Where the numbers start: <b className="tabular-nums">{num.format(fs.users)}</b> people in {p.periodLabel}.</>;
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)_360px]">
-      {/* Configure */}
-      <Card className="h-fit p-5 lg:col-span-2 xl:col-span-1">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-semibold">Configure flow</h2>
-          <button type="button" onClick={() => go(0)} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs font-medium hover:bg-surface-2">
-            <RotateCcw className="size-3.5" /> Restart
-          </button>
-        </div>
-
-        <Group title="Path">
+    <Card className="overflow-hidden">
+      {/* Configure: what this walk-through shows. Nothing here changes the flow. */}
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3 border-b border-border bg-surface px-5 py-3.5">
+        <Control label="Path" title={p.paths.find((x) => x.active)?.description ?? "Everyone, from the first step to the last."}>
           <div className="flex flex-wrap gap-1.5">
             {p.paths.map((x) => (
               <Link key={x.id ?? "main"} href={x.href} scroll={false} className={chip(x.active)} title={x.description ?? undefined}>
                 {x.name}
               </Link>
             ))}
+            {p.editPathsHref && (
+              <Link href={p.editPathsHref} className="inline-flex items-center rounded-full border border-dashed border-border px-3 py-1 text-xs font-medium text-muted hover:text-fg">
+                {p.paths.length > 1 ? "Edit paths" : "+ Persona path"}
+              </Link>
+            )}
           </div>
-          <p className="mt-2 text-xs text-muted">{p.paths.find((x) => x.active)?.description ?? "Everyone, from the first step to the last."}</p>
-          {p.editPathsHref && (
-            <Link href={p.editPathsHref} className="mt-1 inline-block text-xs font-medium text-accent hover:underline">
-              {p.paths.length > 1 ? "Edit paths" : "Add a path for a persona"}
-            </Link>
-          )}
-        </Group>
+        </Control>
 
         {routeGroups.map((g) => (
-          <Group key={g.from} title="Route" hint={`at ${g.name}`}>
+          <Control key={g.from} label={`Route at ${g.name}`}>
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className={chip(routes[g.from] == null)} onClick={() =>
                   setRoutes((r) => {
@@ -240,11 +232,11 @@ export function Prototype(p: Props) {
                 </button>
               ))}
             </div>
-          </Group>
+          </Control>
         ))}
 
         {p.tests.map((t) => (
-          <Group key={t.id} title="A/B test" hint={`at ${steps.find((s) => s.id === t.nodeId)?.name ?? ""}`}>
+          <Control key={t.id} label={`A/B test at ${steps.find((s) => s.id === t.nodeId)?.name ?? ""}`} title={t.name}>
             <div className="flex flex-wrap gap-1.5">
               {t.variants.map((v) => (
                 <button
@@ -261,14 +253,12 @@ export function Prototype(p: Props) {
                 </button>
               ))}
             </div>
-            <p className="mt-2 text-xs text-muted">{t.name}</p>
-          </Group>
+          </Control>
         ))}
 
         {errorCount > 0 && (
-          <Group title="States">
-            <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
-              Show error states in the flow
+          <Control label="States">
+            <label className="flex h-[26px] cursor-pointer items-center gap-2 text-xs font-medium">
               <button
                 type="button"
                 role="switch"
@@ -278,88 +268,29 @@ export function Prototype(p: Props) {
               >
                 <span className={cn("absolute top-0.5 size-4 rounded-full bg-white shadow transition-all", showErrors ? "left-[18px]" : "left-0.5")} />
               </button>
+              Error states
             </label>
-          </Group>
+          </Control>
         )}
 
-        <p className="mt-5 rounded-xl bg-surface-2 px-3 py-2.5 text-xs text-muted">
-          Anyone viewing can switch these to walk another route. Nothing here changes the flow{p.editor ? "; change it in Edit flow." : "."}
-        </p>
-      </Card>
-
-      {/* Phone */}
-      <div className="flex flex-col items-center gap-3">
         <button
           type="button"
-          onClick={() => go(cur + 1)}
-          aria-label={`Screen ${cur + 1}: ${row.name}. Next screen`}
-          className="relative h-[600px] w-[296px] shrink-0 rounded-[44px] bg-neutral-900 p-3 shadow-[0_20px_50px_-20px_rgb(0_0_0/0.4)] outline-none focus-visible:ring-4 focus-visible:ring-accent/40"
+          onClick={() => go(0)}
+          title="Anyone viewing can switch these to walk another route. Nothing here changes the flow."
+          className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs font-medium hover:bg-surface-2"
         >
-          <div className="relative h-full w-full overflow-y-auto overflow-x-hidden rounded-[33px] bg-white [scrollbar-width:none]">
-            {shownImage ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={shownImage} alt={row.name} className="block w-full" />
-            ) : (
-              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-                <span className="text-base font-semibold text-neutral-800">{row.name}</span>
-                <span className="text-xs text-neutral-400">No screen attached yet</span>
-              </div>
-            )}
-          </div>
-          {row.side && (
-            <span
-              className={cn(
-                "absolute left-1/2 top-5 -translate-x-1/2 rounded-full px-2.5 py-0.5 text-[10px] font-semibold shadow",
-                row.side === "error" ? "bg-danger text-white" : "bg-accent text-white",
-              )}
-            >
-              {row.side === "error" ? "Error state" : "Side route"}
-            </span>
-          )}
-          {chosen && test && chosen !== test.variants[0] && (
-            <span className="absolute left-1/2 top-5 -translate-x-1/2 rounded-full bg-accent px-2.5 py-0.5 text-[10px] font-semibold text-white shadow">
-              Variant: {chosen.name}
-            </span>
-          )}
+          <RotateCcw className="size-3.5" /> Restart
         </button>
-        <div className="flex w-[296px] gap-2">
-          <button
-            type="button"
-            onClick={() => go(cur - 1)}
-            disabled={cur === 0}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-surface py-2.5 text-sm font-medium shadow-sm hover:bg-surface-2 disabled:opacity-40"
-          >
-            <ArrowLeft className="size-4" /> Previous
-          </button>
-          <button
-            type="button"
-            onClick={() => go(cur + 1)}
-            disabled={cur === rows.length - 1}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-fg py-2.5 text-sm font-medium text-bg shadow-sm hover:opacity-90 disabled:opacity-40"
-          >
-            Next step <ArrowRight className="size-4" />
-          </button>
-        </div>
-        <p className="text-xs text-muted">Click the screen or use ← → keys</p>
       </div>
 
-      {/* Steps and numbers */}
-      <div className="grid h-fit min-w-0 gap-4">
-        <Card className="border-l-4 border-l-accent p-4">
-          <div className="text-xs text-muted">
-            Step {cur + 1} of {rows.length}
-            {row.side ? " · side screen" : ""}
+      <div className="grid lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)_340px]">
+        {/* Every step */}
+        <div className="flex min-h-0 flex-col border-b border-border lg:h-[660px] lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-between px-4 pb-2 pt-3.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+            <span>All steps · {rows.length}</span>
+            <span className="font-medium normal-case tracking-normal">drop-off</span>
           </div>
-          <div className="mt-0.5 text-lg font-semibold leading-snug">{row.name}</div>
-          <div className="mt-1 text-sm">{summary}</div>
-        </Card>
-
-        <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-border px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-            <span>All steps</span>
-            <span>{rows.length} screens</span>
-          </div>
-          <ol id="proto-steps" className="relative max-h-80 overflow-y-auto p-1.5">
+          <ol id="proto-steps" className="relative max-h-80 flex-1 overflow-y-auto px-2 pb-2 lg:max-h-none">
             {rows.map((r, j) => {
               const s = f(r.at);
               const shared = r.at != null && sharers(r.at).length > 0;
@@ -368,6 +299,7 @@ export function Prototype(p: Props) {
                   <button
                     type="button"
                     onClick={() => setI(j)}
+                    title={s?.users != null && s.dropFromPrev != null && !r.side ? `${r.name}: ${pct1(100 - s.dropFromPrev)} of the step before reach it, ${pct1(s.dropFromPrev)} don't` : r.name}
                     data-current={j === cur ? "" : undefined}
                     className={cn(
                       "grid w-full grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-surface-2",
@@ -400,10 +332,7 @@ export function Prototype(p: Props) {
                       ) : s.dropFromPrev == null ? (
                         short.format(s.users)
                       ) : (
-                        <>
-                          → {pct1(100 - s.dropFromPrev)}
-                          <b className="ml-1.5 font-semibold text-danger">−{pct1(s.dropFromPrev)}</b>
-                        </>
+                        <b className="font-semibold text-danger">−{pct1(s.dropFromPrev)}</b>
                       )}
                       {shared && <span className="ml-1.5 text-warning" title="Shares its numbers with another step">●</span>}
                     </span>
@@ -412,14 +341,75 @@ export function Prototype(p: Props) {
               );
             })}
           </ol>
-        </Card>
+        </div>
 
-        <Card className="p-4">
-          <h3 className="font-semibold">Screen metrics</h3>
-          <p className="text-xs text-muted">
-            Numbers for “{row.name}”, {p.periodLabel}
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-2">
+        {/* Phone */}
+        <div className="flex flex-col items-center justify-center gap-3 bg-surface-2/60 px-4 py-6 lg:h-[660px]">
+        <button
+          type="button"
+          onClick={() => go(cur + 1)}
+          aria-label={`Screen ${cur + 1}: ${row.name}. Next screen`}
+          className="relative h-[540px] w-[268px] shrink-0 rounded-[40px] bg-neutral-900 p-3 shadow-[0_20px_50px_-20px_rgb(0_0_0/0.4)] outline-none focus-visible:ring-4 focus-visible:ring-accent/40"
+        >
+          <div className="relative h-full w-full overflow-y-auto overflow-x-hidden rounded-[30px] bg-white [scrollbar-width:none]">
+            {shownImage ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={shownImage} alt={row.name} className="block w-full" />
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                <span className="text-base font-semibold text-neutral-800">{row.name}</span>
+                <span className="text-xs text-neutral-400">No screen attached yet</span>
+              </div>
+            )}
+          </div>
+          {row.side && (
+            <span
+              className={cn(
+                "absolute left-1/2 top-5 -translate-x-1/2 rounded-full px-2.5 py-0.5 text-[10px] font-semibold shadow",
+                row.side === "error" ? "bg-danger text-white" : "bg-accent text-white",
+              )}
+            >
+              {row.side === "error" ? "Error state" : "Side route"}
+            </span>
+          )}
+          {chosen && test && chosen !== test.variants[0] && (
+            <span className="absolute left-1/2 top-5 -translate-x-1/2 rounded-full bg-accent px-2.5 py-0.5 text-[10px] font-semibold text-white shadow">
+              Variant: {chosen.name}
+            </span>
+          )}
+        </button>
+        <div className="flex w-[268px] gap-2">
+          <button
+            type="button"
+            onClick={() => go(cur - 1)}
+            disabled={cur === 0}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border bg-surface py-2 text-sm font-medium shadow-sm hover:bg-surface-2 disabled:opacity-40"
+          >
+            <ArrowLeft className="size-4" /> Previous
+          </button>
+          <button
+            type="button"
+            onClick={() => go(cur + 1)}
+            disabled={cur === rows.length - 1}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-fg py-2 text-sm font-medium text-bg shadow-sm hover:opacity-90 disabled:opacity-40"
+          >
+            Next <ArrowRight className="size-4" />
+          </button>
+        </div>
+        <p className="text-[11px] text-muted">Click the screen or use ← → keys</p>
+        </div>
+
+        {/* The screen's numbers */}
+        <div className="min-w-0 overflow-y-auto border-t border-border p-5 lg:col-span-2 xl:col-span-1 xl:h-[660px] xl:border-l xl:border-t-0">
+          <div className="text-xs text-muted">
+            Step {cur + 1} of {rows.length}
+            {row.side ? " · side screen" : ""}
+          </div>
+          <div className="mt-0.5 text-lg font-semibold leading-snug">{row.name}</div>
+          <div className="mt-1 text-sm text-muted">{summary}</div>
+
+          <div className="mt-5 text-[11px] font-semibold uppercase tracking-wider text-muted">Numbers · {p.periodLabel}</div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
             {fs?.users != null ? (
               <>
                 <Stat label="People reached" value={num.format(fs.users)} />
@@ -486,9 +476,9 @@ export function Prototype(p: Props) {
               )}
             </div>
           )}
-        </Card>
+        </div>
       </div>
-    </div>
+    </Card>
   );
 }
 
@@ -498,13 +488,10 @@ const chip = (on: boolean) =>
     on ? "border-fg bg-fg text-bg" : "border-border bg-surface text-fg hover:bg-surface-2",
   );
 
-function Group({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+function Control({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) {
   return (
-    <div className="mt-4 border-t border-border pt-4">
-      <div className="mb-2 flex items-baseline justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted">
-        {title}
-        {hint && <span className="truncate font-normal normal-case tracking-normal">{hint}</span>}
-      </div>
+    <div className="min-w-0" title={title}>
+      <div className="mb-1.5 truncate text-[11px] font-semibold uppercase tracking-wider text-muted">{label}</div>
       {children}
     </div>
   );
