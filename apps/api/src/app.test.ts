@@ -480,6 +480,12 @@ describe("api with database", () => {
     expect(draft.statusCode).toBe(400);
     expect(draft.json().error).toMatch(/isn't set up/);
 
+    // Ask Loupe without an AI key: no answer, but the matching sources.
+    const asked = (await app.inject({ method: "POST", url: "/v1/ask", headers: as(ada.cookie), payload: { question: "Why do people leave at Upload PAN?" } })).json();
+    expect(asked).toMatchObject({ answer: null, ai: false });
+    expect(asked.sources.length).toBeGreaterThan(0);
+    expect((await app.inject({ method: "GET", url: "/v1/ask", headers: as(ada.cookie) })).json().starters.length).toBeGreaterThan(0);
+
     // A viewer can ask for research but not write studies.
     const invite = (await app.inject({ method: "POST", url: "/v1/team/invites", headers: as(ada.cookie), payload: { role: "viewer" } })).json().invite;
     const bob = await signUp("bob@test.dev", "Bob Builder");

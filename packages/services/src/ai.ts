@@ -25,7 +25,7 @@ export const aiEnabled = (cfg: AiConfig) => !!cfg.apiKey;
 /** About 30 minutes of transcript; keeps one request inside free-tier token limits. */
 export const MAX_DRAFT_CHARS = 20_000;
 
-async function chatJson(cfg: AiConfig, system: string, user: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+export async function chatJson(cfg: AiConfig, system: string, user: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
   if (!cfg.apiKey) throw new UserFacingError("AI isn't set up on this server yet.");
   let res: Response;
   try {

@@ -515,3 +515,25 @@ export interface StepResearch {
   endDate: string | null;
   findings: { id: string; statement: string; quote: string | null }[];
 }
+
+/* ---------- Ask Loupe ---------- */
+
+export type AskSourceKind = "finding" | "study" | "suggestion" | "note" | "idea" | "test" | "funnel";
+export interface AskSource {
+  kind: AskSourceKind;
+  title: string;
+  text: string;
+  excerpt: string;
+  href: string;
+  flowId: string | null;
+  flowName: string | null;
+  stepName: string | null;
+  date: string | null;
+}
+export interface AskAnswer {
+  question: string;
+  answer: string | null;
+  sources: AskSource[];
+  followUps: string[];
+  ai: boolean;
+}

@@ -62,6 +62,8 @@ import {
   pruneStaleImports,
   removeMember,
   aiConfigFromEnv,
+  askLoupe,
+  askStarters,
   aiEnabled,
   createRequest,
   createSampleResearch,
@@ -805,6 +807,15 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
     need(req, "editor");
     const { id } = z.object({ id: uuid }).parse(req.params);
     return { study: await startStudyFromRequest(db(), ws(req), userId(req), id) };
+  });
+
+  /* ---------------- Ask Loupe ---------------- */
+
+  r.get("/v1/ask", async (req) => ({ ai: aiEnabled(ai), starters: await askStarters(db(), orgId(req)) }));
+
+  r.post("/v1/ask", async (req) => {
+    const { question } = z.object({ question: z.string().max(2000) }).parse(req.body);
+    return askLoupe(db(), orgId(req), ai, question);
   });
 
   /* ---------------- comments ---------------- */

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Activity, BookOpen, Check, ChevronsUpDown, Files, Home, LogOut, Plug, Settings, Users, Waypoints } from "lucide-react";
+import { Activity, BookOpen, Check, ChevronsUpDown, Files, Home, LogOut, Plug, Settings, Sparkles, Users, Waypoints } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import type { Me } from "@/lib/api";
 import { Avatar, Logo } from "@/components/ui";
@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 
 const NAV = [
   { href: "/home", label: "Home", icon: Home },
+  { href: "/ask", label: "Ask Loupe", icon: Sparkles },
   { href: "/flows", label: "Flows", icon: Waypoints },
   { href: "/research", label: "Research", icon: BookOpen },
   { href: "/activity", label: "Activity", icon: Activity },

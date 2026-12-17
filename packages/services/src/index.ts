@@ -20,3 +20,4 @@ export * from "./figma-plugin.js";
 export * from "./studies.js";
 export * from "./ai.js";
 export * from "./demo-research.js";
+export * from "./ask.js";

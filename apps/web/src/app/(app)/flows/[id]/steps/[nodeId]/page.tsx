@@ -552,6 +552,9 @@ export default async function StepPage({ params }: { params: Promise<{ id: strin
             <Link href={`/research/requests/new?flowId=${flow.id}`} className="font-medium text-accent hover:underline">
               Request research
             </Link>
+            <Link href={`/ask?q=${encodeURIComponent(`What do we know about ${d.step.name} in ${flow.name}?`)}`} className="font-medium text-accent hover:underline">
+              Ask Loupe about this step
+            </Link>
           </div>
           {editor && (
             <details className="mt-4">
