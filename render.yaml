@@ -65,7 +65,7 @@ services:
       - key: AI_BASE_URL
         sync: false # optional: any OpenAI-compatible API; default https://api.groq.com/openai/v1
       - key: AI_MODEL
-        sync: false # optional: default llama-3.3-70b-versatile
+        sync: false # optional: default openai/gpt-oss-120b (switches automatically if Groq retires it)
 
   - type: keyvalue
     name: loupe-redis

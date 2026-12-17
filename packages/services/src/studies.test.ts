@@ -190,7 +190,7 @@ Moderator: did you see the help text? P4: No, I didn't notice anything.`;
   it("explains limits and errors plainly", async () => {
     await expect(draftFindings({ ...cfg, apiKey: undefined }, { text: material, steps: [] })).rejects.toThrow("isn't set up");
     await expect(draftFindings(cfg, { text: "too short", steps: [] })).rejects.toThrow("Paste a bit more");
-    await expect(draftFindings(cfg, { text: "x".repeat(25_000), steps: [] })).rejects.toThrow("Paste up to 20k");
+    await expect(draftFindings(cfg, { text: "x".repeat(25_000), steps: [] })).rejects.toThrow("Paste up to 16k");
     await expect(draftFindings(cfg, { text: material, steps: ["Upload PAN"] }, reply({ error: "busy" }, 429))).rejects.toThrow("free AI limit");
     await expect(draftFindings(cfg, { text: material, steps: ["Upload PAN"] }, reply("not json at all"))).rejects.toThrow("unexpected way");
   });

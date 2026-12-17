@@ -316,7 +316,7 @@ export async function askLoupe(
     size += text.length;
   }
   const user = `Sources:\n${picked.map((s, i) => `[${i + 1}] (${s.kind}${s.date ? `, ${s.date}` : ""}) ${s.text}`).join("\n\n")}\n\nQuestion: ${q}`;
-  const parsed = Reply.safeParse(await chatJson(cfg, SYSTEM, user, opts.fetchImpl));
+  const parsed = Reply.safeParse(await chatJson(cfg, SYSTEM, user, opts.fetchImpl, { maxTokens: 1200 }));
   if (!parsed.success) throw new UserFacingError("The AI answered in an unexpected way. Try again.");
 
   // Renumber to the sources actually cited, in order of first citation; drop made-up numbers.

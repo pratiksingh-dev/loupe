@@ -446,7 +446,7 @@ function AiDraft({ flowIds, onDraft }: { flowIds: string[]; onDraft: (f: Finding
               {busy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
               {busy ? "Reading…" : "Draft findings"}
             </Button>
-            <span className="text-xs text-muted">{text.length.toLocaleString()} / 20,000 characters</span>
+            <span className="text-xs text-muted">{text.length.toLocaleString()} / 16,000 characters</span>
           </div>
           {msg && <p className={cn("text-sm", msg.tone === "error" ? "text-danger" : "text-success")}>{msg.text}</p>}
         </div>
