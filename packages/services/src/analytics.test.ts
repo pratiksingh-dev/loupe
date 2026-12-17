@@ -10,6 +10,7 @@ import {
   addStepScreen,
   applyImport,
   createDemoData,
+  createFlow,
   createIdea,
   createInvite,
   createPath,
@@ -203,6 +204,46 @@ describe("analytics, research, ideas and teams", () => {
     const notes = await listNotes(db, ws.orgId);
     expect(notes.find((n) => n.text.includes("employment question"))?.step?.name).toBe("Employment");
     expect(Object.keys(await flowSummaries(db, ws.orgId))).toHaveLength(2);
+  });
+
+  it("keeps the sample's numbers off a real step with the same name", async () => {
+    const u = await user("mix@test.dev");
+    const ws = await getOrCreateWorkspace(db, u);
+    await createDemoData(db, ws, u, TODAY);
+    const { id: flowId } = await createFlow(db, ws, u.id, { name: "Real loan", steps: [{ name: "Phone Number" }, { name: "PAN" }, { name: "Approved" }] });
+    let flow = (await getFlow(db, ws.orgId, flowId))!;
+    const fresh = await flowAnalytics(db, ws.orgId, flow);
+    expect(fresh.hasData).toBe(false);
+
+    const csv = "Month,Phone Number,PAN,Approved,Unlock ATS,PF %\nOct 2026,1000,700,100,20500,5.9%\nNov 2026,1200,900,150,19000,6.1%";
+    const imp = await startImport(deps, ws, u.id, flowId, { source: "csv", csv, fileName: "monthly.csv" });
+    const preview = await previewImport(db, ws.orgId, imp.id);
+    const { summary } = await applyImport(deps, ws, u.id, imp.id, preview.settings);
+    expect(summary.metrics).toEqual(["Unlock ATS", "PF %"]);
+    flow = (await getFlow(db, ws.orgId, flowId))!;
+    const a = await flowAnalytics(db, ws.orgId, flow, { today: TODAY });
+    expect(a.platforms).toEqual([]);
+    expect(a).toMatchObject({ granularity: "month", month: "2026-11", partialMonth: null, monthsAvailable: ["2026-11-01", "2026-10-01"] });
+    expect(a.funnel!.steps.map((s) => s.users)).toEqual([1200, 900, 150]);
+    const ats = a.metrics.find((m) => m.name === "Unlock ATS")!;
+    expect(ats).toMatchObject({ unit: "money", value: 19000, previous: 20500, series: [{ day: "2026-10-01", value: 20500 }, { day: "2026-11-01", value: 19000 }] });
+    expect(a.metrics.find((m) => m.name === "PF %")!.value).toBeCloseTo(0.061);
+    // The sample flow still has its own numbers.
+    const [sample] = (await db.select().from(schema.flows).where(eq(schema.flows.orgId, ws.orgId))).filter((f) => f.name === "Loan application");
+    const s = await flowAnalytics(db, ws.orgId, (await getFlow(db, ws.orgId, sample!.id))!, { days: 30 });
+    expect(s.platforms).toEqual(["android", "ios", "web"]);
+  });
+
+  it("flags a step with more people than the one before instead of a negative drop", async () => {
+    const { u, ws, flowId } = await checkoutFlow();
+    const csv = "Date,Cart,Address,Payment\n2026-12-08,100,40,60";
+    const imp = await startImport(deps, ws, u.id, flowId, { source: "csv", csv });
+    await applyImport(deps, ws, u.id, imp.id, (await previewImport(db, ws.orgId, imp.id)).settings);
+    const a = await flowAnalytics(db, ws.orgId, (await getFlow(db, ws.orgId, flowId))!);
+    const [cart, address, , payment] = a.funnel!.steps;
+    expect(address).toMatchObject({ users: 40, dropFromPrev: 60, rise: null, leave: null });
+    expect(payment).toMatchObject({ users: 60, dropFromPrev: null, rise: 50 });
+    expect(cart!.leave).toBe(60);
   });
 
   it("suggests, confirms and imports research notes; tracks ideas", async () => {

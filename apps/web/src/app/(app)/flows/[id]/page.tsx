@@ -18,7 +18,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  Route,
   Upload,
 } from "lucide-react";
 import {
@@ -38,6 +37,9 @@ import { SubmitButton } from "@/components/client";
 import { Comments } from "@/components/comments";
 import { FlowMenu } from "@/components/flow-menu";
 import { Delta, ShareBar, TrendChart, fmtDay, fmtMonth, fmtNum, fmtPct, platformName } from "@/components/numbers";
+import { FlowMetricsRow } from "@/components/flow-metrics";
+import { MonthPicker } from "@/components/month-picker";
+import { Prototype } from "@/components/prototype";
 import { resyncFile } from "../../actions";
 import { addDemoAction, archiveFlowAction, copyFlowAction, setAutoSyncAction, syncSheetAction, syncTableauAction } from "../../product-actions";
 import { cn, timeAgo } from "@/lib/utils";
@@ -50,13 +52,19 @@ const MONTH_PERIODS = [30, 90, 180, 365];
 const SOURCE_LABEL = { csv: "CSV", tableau: "Tableau", sheets: "Google Sheets" } as const;
 const STATUS_TONE = { idea: "neutral", designing: "accent", shipped: "success" } as const;
 
-type Search = { days?: string; path?: string; platform?: string };
+type Search = { days?: string; month?: string; path?: string; platform?: string };
 
 export default async function FlowPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
   const { id } = await params;
   const sp = await searchParams;
   const days = [...PERIODS, ...MONTH_PERIODS].includes(Number(sp.days)) ? Number(sp.days) : 30;
-  const qs = new URLSearchParams({ days: String(days), ...(sp.path ? { path: sp.path } : {}), ...(sp.platform ? { platform: sp.platform } : {}) });
+  const month = sp.month && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : undefined;
+  const qs = new URLSearchParams({
+    days: String(days),
+    ...(month ? { month } : {}),
+    ...(sp.path ? { path: sp.path } : {}),
+    ...(sp.platform ? { platform: sp.platform } : {}),
+  });
 
   let flow: FlowDetail;
   let data: {
@@ -80,7 +88,12 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
   const editor = can(me.workspace.role, "editor");
   const a = data.analytics;
   const href = (over: Partial<Search>) => {
-    const next = new URLSearchParams({ days: String(days), ...(a.path ? { path: a.path.id } : {}), ...(sp.platform ? { platform: sp.platform } : {}) });
+    const next = new URLSearchParams({
+      days: String(days),
+      ...(month ? { month } : {}),
+      ...(a.path ? { path: a.path.id } : {}),
+      ...(sp.platform ? { platform: sp.platform } : {}),
+    });
     for (const [k, v] of Object.entries(over)) {
       if (v) next.set(k, v);
       else next.delete(k);
@@ -93,6 +106,24 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
   const sheet = data.imports.find((i) => i.source === "sheets");
   const monthly = a.granularity === "month";
   const periodName = monthly ? `${a.months ?? 1} month${(a.months ?? 1) === 1 ? "" : "s"}` : `${days} days`;
+  const monthName = (d: string | null | undefined) =>
+    d ? new Date(`${d.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString("en", { month: "long", year: "numeric", timeZone: "UTC" }) : "–";
+  const periodLabel = !a.hasData ? "this period" : monthly ? (a.month ? monthName(a.from) : `${fmtMonth(a.from)} – ${fmtMonth(a.to)}`) : `${fmtDay(a.from)} – ${fmtDay(a.to)}`;
+  const versus = monthly && a.month && a.from ? `vs ${monthName(new Date(Date.UTC(+a.from.slice(0, 4), +a.from.slice(5, 7) - 2, 1)).toISOString())}` : `vs the ${periodName} before`;
+  const monthOptions = monthly
+    ? [
+        ...a.monthsAvailable.map((m) => ({
+          value: `m:${m.slice(0, 7)}`,
+          label: `${monthName(m)}${m === a.partialMonth ? " (so far)" : ""}`,
+          href: href({ month: m.slice(0, 7), days: "30" }),
+        })),
+        ...[3, 6, 12]
+          .filter((n) => a.monthsAvailable.length >= n)
+          .map((n) => ({ value: `d:${n * 30}`, label: `Last ${n} months`, href: href({ month: undefined, days: String(n * 30) }) })),
+      ]
+    : [];
+  const monthValue = a.month ? `m:${a.month}` : `d:${days}`;
+  const stepIds = new Set(a.steps.map((s) => s.id));
   const outlierKeys = new Set(a.outliers.map((o) => `${o.platform}|${o.key}`));
   const first = a.funnel?.steps.find((s) => s.users !== null);
 
@@ -188,42 +219,40 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
         </div>
       )}
 
-      {/* Path and period */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <nav className="flex flex-wrap items-center gap-1.5" aria-label="Paths">
-          <Route className="mr-1 size-4 text-muted" />
-          <Pill href={href({ path: undefined })} active={!a.path}>
-            Main path
-          </Pill>
-          {a.paths.map((p) => (
-            <Pill key={p.id} href={href({ path: p.id })} active={a.path?.id === p.id} title={p.description ?? undefined}>
-              {p.name}
-              {p.segment && !p.name.toLowerCase().startsWith(p.segment.toLowerCase()) && <span className="text-[10px] opacity-70">· {p.segment}</span>}
-            </Pill>
-          ))}
-          {editor && (
-            <Link href={`/flows/${flow.id}/paths`} className="ml-1 text-xs font-medium text-accent hover:underline">
-              {a.paths.length ? "Edit paths" : "Add a path"}
-            </Link>
+      {/* Period */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted">
+          {a.hasData ? (
+            <>
+              Numbers for <b className="font-medium text-fg">{periodLabel}</b>
+              {a.path ? ` · ${a.path.name}` : ""}
+              {monthly && a.partialMonth && a.month !== a.partialMonth.slice(0, 7) ? ` · ${monthName(a.partialMonth)} is still filling up` : ""}
+            </>
+          ) : (
+            "No numbers yet"
           )}
-        </nav>
+        </p>
+        {monthly ? (
+          <MonthPicker options={monthOptions} value={monthValue} />
+        ) : (
         <nav className="inline-flex rounded-xl border border-border bg-surface p-0.5" aria-label="Period">
-          {(monthly ? MONTH_PERIODS : PERIODS).map((d) => (
+          {PERIODS.map((d) => (
             <Link
               key={d}
               href={href({ days: String(d) })}
               aria-current={d === days ? "true" : undefined}
               className={cn("rounded-[10px] px-2.5 py-1 text-xs font-medium", d === days ? "bg-surface-2 text-fg" : "text-muted hover:text-fg")}
             >
-              {monthly ? `${Math.round(d / 30)} mo` : `${d}d`}
+              {d}d
             </Link>
           ))}
         </nav>
+        )}
       </div>
 
       {a.hasData ? (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Kpi label="Conversion" value={fmtPct(a.funnel?.conversion)} extra={<Delta value={a.change} />} hint={`vs the ${periodName} before`} />
+          <Kpi label="Conversion" value={fmtPct(a.funnel?.conversion)} extra={<Delta value={a.change} />} hint={versus} />
           <Kpi label="Started" value={fmtNum(first?.users, true)} hint={`people at ${a.steps.find((s) => s.id === first?.key)?.name ?? "the first step"}`} />
           <Kpi
             label="Most people leave at"
@@ -233,8 +262,8 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
           />
           <Kpi
             label="Period"
-            value={monthly ? `${fmtMonth(a.from)} – ${fmtMonth(a.to)}` : `${fmtDay(a.from)} – ${fmtDay(a.to)}`}
-            hint={monthly ? "monthly numbers, ending on the latest month" : "ends on the latest day with numbers"}
+            value={periodLabel}
+            hint={monthly ? (a.month ? "the whole month" : "whole months") : "ends on the latest day with numbers"}
             small
           />
         </div>
@@ -266,7 +295,38 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
         </Card>
       )}
 
-      {/* The journey */}
+      <FlowMetricsRow metrics={a.metrics} versus={versus} stepName={(id) => nameOf.get(id) ?? null} />
+
+      {/* Click through the flow like a prototype, numbers beside each screen */}
+      <h2 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-muted">Prototype</h2>
+      <Prototype
+        flowId={flow.id}
+        editor={editor}
+        steps={a.steps.map((s) => ({ id: s.id, name: s.name, thumbnailUrl: s.thumbnailUrl, surfaceId: s.surfaceId }))}
+        funnel={a.funnel?.steps ?? null}
+        sideScreens={flow.sideScreens.map((s) => ({ id: s.id, name: s.name, thumbnailUrl: s.thumbnailUrl }))}
+        edges={flow.edges.map((e) => ({ from: e.from, to: e.to }))}
+        paths={[
+          { id: null, name: "Main path", description: null, href: href({ path: undefined }), active: !a.path },
+          ...a.paths.map((x) => ({ id: x.id, name: x.name, description: x.description, href: href({ path: x.id }), active: a.path?.id === x.id })),
+        ]}
+        editPathsHref={editor ? `/flows/${flow.id}/paths` : null}
+        tests={data.experiments
+          .filter((e) => stepIds.has(e.nodeId) && e.variants.length > 1)
+          .map((e) => ({
+            id: e.id,
+            name: e.name,
+            nodeId: e.nodeId,
+            nextName: e.nextName,
+            variants: e.variants.map((v) => ({ key: v.key, name: v.name, thumbnailUrl: v.thumbnailUrl, rate: v.rate, lift: v.lift, p: v.p, users: v.users })),
+          }))}
+        metrics={a.metrics}
+        threads={data.stepThreads}
+        periodLabel={periodLabel}
+      />
+
+      {/* The journey, step by step */}
+      <h2 className="mb-3 mt-8 text-[11px] font-semibold uppercase tracking-wider text-muted">Flow · step by step</h2>
       <Card className="overflow-hidden">
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <h2 className="text-sm font-semibold">{a.path ? a.path.name : "Main path"}</h2>
@@ -288,6 +348,11 @@ export default async function FlowPage({ params, searchParams }: { params: Promi
                       src={step.thumbnailUrl}
                       className={cn("h-72 w-48 transition group-hover:border-accent/50", worst && "border-danger/50 ring-4 ring-danger/10")}
                     />
+                    {f?.rise != null && (
+                      <span className="absolute -top-2.5 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-surface px-2 py-0.5 text-[10px] font-semibold text-warning shadow ring-1 ring-border">
+                        <AlertTriangle className="size-3" /> more than before
+                      </span>
+                    )}
                     {f?.leave != null && f.leave > 0 && (
                       <span
                         className={cn(

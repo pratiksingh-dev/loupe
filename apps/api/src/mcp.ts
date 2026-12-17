@@ -281,16 +281,21 @@ export function buildServer(c: AssistantCtx, version: string) {
     {
       title: "Get funnel numbers",
       description:
-        "Step-by-step funnel for a flow: users per step, % of the first step, drop-off from the previous step, overall conversion, the same by platform, the previous period, trend over time, platform outliers and shipped changes.",
+        "Step-by-step funnel for a flow: users per step, % of the first step, drop-off from the previous step, overall conversion, the same by platform, the previous period, trend over time, platform outliers and shipped changes, plus the flow's other numbers (ticket sizes, fees, side ratios). Monthly data shows whole months; the month still filling up is left out unless asked for.",
       inputSchema: {
         flow_id: flowId,
         days,
+        month: z
+          .string()
+          .regex(/^\d{4}-\d{2}$/)
+          .optional()
+          .describe('Monthly data only: one month, "YYYY-MM". Default: the latest whole month.'),
         platform: z.string().optional().describe('Platform to focus on, e.g. "android", "ios", "web". Default: all platforms.'),
         path_id: z.string().optional().describe("A saved path's id from get_flow, for a persona's or segment's route. Default: the main path."),
       },
       annotations: readOnly,
     },
-    ({ flow_id, days, platform, path_id }) => run(() => assistantGetFunnel(c, { flowId: flow_id, days, platform, pathId: path_id })),
+    ({ flow_id, days, month, platform, path_id }) => run(() => assistantGetFunnel(c, { flowId: flow_id, days, month, platform, pathId: path_id })),
   );
 
   server.registerTool(

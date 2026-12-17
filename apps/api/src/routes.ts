@@ -238,10 +238,15 @@ export async function registerProductRoutes(r: FastifyInstance, services: () => 
   r.get("/v1/flows/:id/analytics", async (req) => {
     const flow = await loadFlow(req, (req.params as { id: string }).id);
     const q = z
-      .object({ days: z.coerce.number().int().min(1).max(365).default(30), path: uuid.optional(), platform: z.string().max(30).optional() })
+      .object({
+        days: z.coerce.number().int().min(1).max(365).default(30),
+        month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+        path: uuid.optional(),
+        platform: z.string().max(30).optional(),
+      })
       .parse(req.query);
     const [analytics, imports, ideas, comments, experiments] = await Promise.all([
-      flowAnalytics(db(), orgId(req), flow, { days: q.days, pathId: q.path, platform: q.platform }),
+      flowAnalytics(db(), orgId(req), flow, { days: q.days, month: q.month, pathId: q.path, platform: q.platform }),
       listImports(db(), orgId(req), flow.id),
       listIdeas(db(), orgId(req), { flowId: flow.id }),
       listComments(db(), orgId(req), "flow", flow.id),

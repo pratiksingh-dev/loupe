@@ -222,9 +222,15 @@ describe("flow builder, Google Sheets and A/B tests", () => {
     await db.update(schema.metricImports).set({ appliedAt: new Date(Date.now() - 7 * 3600_000) }).where(eq(schema.metricImports.id, imp.id));
     expect(await syncDueSheets(deps)).toEqual({ due: 1, ok: 1 });
     flow = (await getFlow(db, ws.orgId, flowId))!;
-    const dec = await flowAnalytics(db, ws.orgId, flow, { days: 30 });
+    const dec = await flowAnalytics(db, ws.orgId, flow, { days: 30, today: "2027-01-10" });
     expect(dec.from).toBe("2026-12-01");
     expect(dec.funnel!.steps[0]!.users).toBe(4500);
+    expect(dec.monthsAvailable).toEqual(["2026-12-01", "2026-11-01", "2026-10-01"]);
+    // While December is the current month it is still filling up: November shows unless asked.
+    const midDec = await flowAnalytics(db, ws.orgId, flow, { days: 30, today: "2026-12-17" });
+    expect(midDec).toMatchObject({ from: "2026-11-01", month: "2026-11", partialMonth: "2026-12-01" });
+    expect((await flowAnalytics(db, ws.orgId, flow, { month: "2026-12", today: "2026-12-17" })).from).toBe("2026-12-01");
+    expect((await flowAnalytics(db, ws.orgId, flow, { days: 90, today: "2027-01-10" })).months).toBe(3);
     expect(await syncDueSheets(deps)).toEqual({ due: 0, ok: 0 });
 
     // A sheet that can't be read keeps the error on the import.
@@ -240,7 +246,7 @@ describe("flow builder, Google Sheets and A/B tests", () => {
     expect(sheets[0]!.lastSyncError).toMatch(/header row/);
     expect(await removeSheet(db, ws.orgId, sheets[0]!.id)).toBeTruthy();
     expect(await listSheets(db, ws.orgId)).toEqual([]);
-    expect((await flowAnalytics(db, ws.orgId, flow, { days: 30 })).funnel!.steps[0]!.users).toBe(4500);
+    expect((await flowAnalytics(db, ws.orgId, flow, { days: 30, today: "2027-01-10" })).funnel!.steps[0]!.users).toBe(4500);
   });
 
   it("reads month names and sheet layouts", () => {

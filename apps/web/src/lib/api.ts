@@ -121,6 +121,8 @@ export interface FunnelStep {
   dropFromPrev: number | null;
   /** % of people on this step who don't reach the next measured step. */
   leave: number | null;
+  /** More people than the previous measured step, by this %: the order or the mapping is off. */
+  rise?: number | null;
 }
 export interface Funnel {
   platform: string;
@@ -156,6 +158,22 @@ export interface FlowAnalytics {
   trendPlatform: string;
   markers: { day: string; ideaId: string; statement: string; stepName: string }[];
   segments: string[];
+  /** Monthly data: months with numbers, newest first ("YYYY-MM-01"). */
+  monthsAvailable: string[];
+  /** Monthly data: the current calendar month, still filling up. */
+  partialMonth: string | null;
+  /** Monthly data: the single month shown ("YYYY-MM"). */
+  month: string | null;
+  metrics: FlowMetric[];
+}
+export interface FlowMetric {
+  name: string;
+  /** "percent" values are fractions (0.0587 = 5.87%). */
+  unit: "money" | "percent" | "number";
+  nodeId: string | null;
+  value: number | null;
+  previous: number | null;
+  series: { day: string; value: number }[];
 }
 export interface ImportSummary {
   rows: number;

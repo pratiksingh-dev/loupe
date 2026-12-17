@@ -64,6 +64,20 @@
       "when": 1797422855748,
       "tag": "0008_figma_plugin",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797491884603,
+      "tag": "0009_flow_metrics",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797491894444,
+      "tag": "0010_separate_sample_numbers",
+      "breakpoints": true
     }
   ]
 }

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildFunnel,
   expandRateColumns,
+  metricValue,
+  monthAnchor,
+  sheetMetrics,
   collectPoints,
   dailyTrend,
   dailyValues,
@@ -194,6 +197,24 @@ February 2026,OTHER,208811,0.26,0.0925,0.1643,0.0152,0.5751,0.1871,0.3557,0.8611
     for (const h of ["PC", "PCA", "Unlock ATS", "PF %", "Reg Done / Signups"]) expect(headers).not.toContain(h);
   });
 
+  it("keeps ticket sizes, fees and side ratios as the flow's other numbers", () => {
+    const raw = parseCsv(CSV);
+    const rows = expandRateColumns(raw);
+    const labels = Object.keys(rows[0]!).filter((h) => !["Month of signup_at", "version_flag"].includes(h));
+    const defs = sheetMetrics(raw, labels, ["Month of signup_at", "version_flag"]);
+    const by = Object.fromEntries(defs.map((d) => [d.name, d]));
+    expect(by["Unlock ATS"]).toMatchObject({ unit: "money", attach: "Unlocks" });
+    expect(by["Disbursed ATS"]).toMatchObject({ unit: "money", attach: "Disbursed" });
+    expect(by["PF %"]).toMatchObject({ unit: "percent", attach: null });
+    expect(by["Experian / Reg Done"]).toMatchObject({ unit: "percent", attach: "Reg Done" });
+    expect(by["Redirected To App"]).toMatchObject({ unit: "number", attach: null });
+    expect(by["Redirected Unlock ATS"]).toMatchObject({ unit: "money", attach: null });
+    // Steps of the funnel are not metrics.
+    for (const h of ["Signup", "Reg Done / Signups", "Unlocks / Reg Done", "Disbursed /Agreement Signed"]) expect(by[h]).toBeUndefined();
+    expect(metricValue(raw[0]!["PF %"], "percent", "PF %", raw)).toBeCloseTo(0.0678);
+    expect(metricValue("5.9", "percent", "Fee", [{ Fee: "5.9" }])).toBeCloseTo(0.059);
+  });
+
   it("guesses a monthly, one-column-per-step mapping", () => {
     const rows = expandRateColumns(parseCsv(CSV));
     const m = guessMapping(Object.keys(rows[0]!), rows);
@@ -227,5 +248,13 @@ February 2026,OTHER,208811,0.26,0.0925,0.1643,0.0152,0.5751,0.1871,0.3557,0.8611
   it("reads percentages written with %", () => {
     const rows = expandRateColumns(parseCsv("Month,Visits,Signup / Visits,Paid / Signup\nJan 2026,1000,40%,25%\n"));
     expect(rows[0]).toEqual({ Month: "Jan 2026", Visits: "1000", Signup: "400", Paid: "100" });
+  });
+
+  it("leaves the month still filling up out of the default period", () => {
+    const months = ["2026-10-01", "2026-11-01", "2026-12-01"];
+    expect(monthAnchor(months, "2026-12-17")).toEqual({ anchor: "2026-11-01", partial: "2026-12-01", picked: false });
+    expect(monthAnchor(months, "2027-01-02")).toEqual({ anchor: "2026-12-01", partial: null, picked: false });
+    expect(monthAnchor(months, "2026-12-17", "2026-12")).toEqual({ anchor: "2026-12-01", partial: "2026-12-01", picked: true });
+    expect(monthAnchor(["2026-12-01"], "2026-12-17").anchor).toBe("2026-12-01");
   });
 });

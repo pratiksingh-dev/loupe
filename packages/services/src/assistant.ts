@@ -71,10 +71,10 @@ export async function assistantGetFlow(c: AssistantCtx, flowId: string) {
 /** Step-by-step funnel for a period, by platform, with trend, drop-offs and shipped changes. */
 export async function assistantGetFunnel(
   c: AssistantCtx,
-  input: { flowId: string; days?: number; platform?: string | null; pathId?: string | null },
+  input: { flowId: string; days?: number; month?: string | null; platform?: string | null; pathId?: string | null },
 ) {
   const flow = await flowOrThrow(c, input.flowId);
-  const a = await flowAnalytics(c.db, c.orgId, flow, { days: input.days ?? 30, platform: input.platform, pathId: input.pathId });
+  const a = await flowAnalytics(c.db, c.orgId, flow, { days: input.days ?? 30, month: input.month, platform: input.platform, pathId: input.pathId });
   const name = new Map(a.steps.map((s) => [s.id, s.name]));
   const funnel = (f: NonNullable<typeof a.funnel>) => ({
     platform: f.platform,
@@ -86,8 +86,20 @@ export async function assistantGetFunnel(
       pctOfFirst: s.pct,
       dropFromPrevPct: s.dropFromPrev,
       leaveHerePct: s.leave,
+      ...(s.rise != null
+        ? { warning: `${s.rise}% more people than the step before: the steps' order or the data mapped to this step is off.` }
+        : {}),
     })),
   });
+  const pct = (v: number | null) => (v == null ? null : Math.round(v * 10000) / 100);
+  const metrics = a.metrics.map((m) => ({
+    name: m.name,
+    unit: m.unit === "percent" ? "%" : m.unit === "money" ? "amount" : "count",
+    value: m.unit === "percent" ? pct(m.value) : m.value,
+    previousPeriod: m.unit === "percent" ? pct(m.previous) : m.previous,
+    step: m.nodeId ? (flow.steps.find((s) => s.id === m.nodeId)?.name ?? null) : null,
+    history: m.series.map((p) => ({ period: p.day, value: m.unit === "percent" ? pct(p.value) : p.value })),
+  }));
   if (!a.hasData) {
     return {
       flow: flow.name,
@@ -99,7 +111,17 @@ export async function assistantGetFunnel(
   return {
     flow: flow.name,
     hasNumbers: true,
-    period: { from: a.from, to: a.to, granularity: a.granularity, days: a.days, months: a.months },
+    period: {
+      from: a.from,
+      to: a.to,
+      granularity: a.granularity,
+      days: a.days,
+      months: a.months,
+      ...(a.granularity === "month"
+        ? { monthsWithNumbers: a.monthsAvailable.map((m) => m.slice(0, 7)), monthStillFillingUp: a.partialMonth?.slice(0, 7) ?? null }
+        : {}),
+    },
+    otherNumbers: metrics,
     path: a.path ? a.path.name : "Main path",
     funnel: a.funnel ? funnel(a.funnel) : null,
     byPlatform: a.byPlatform.map(funnel),

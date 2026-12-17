@@ -10,6 +10,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, lte, max, ne, sql } from "dri
 import { schema, type Db } from "@loupe/db";
 import type { ReportAdapter, SheetAdapter, SheetWorkbookDTO } from "@loupe/connectors";
 import { UserFacingError } from "./errors.js";
+import { DEMO_FILE_PREFIX } from "./design-sources.js";
 import { findActiveIntegration, getCredentials, type ServiceDeps } from "./integrations.js";
 import { BOARD_KEY, createBoardNode, getFlow, mainPathOf, type FlowDetail, type FlowStep, type Graph } from "./flows.js";
 import { alias } from "drizzle-orm/pg-core";
@@ -32,6 +33,11 @@ import {
   periodWindow,
   isVariantSegment,
   looksMonthly,
+  metricValue,
+  parseDay,
+  sheetMetrics,
+  type MetricUnit,
+  monthAnchor,
   round1,
   TAB_COLUMN,
   toCsv,
@@ -68,16 +74,33 @@ export async function ensureSurface(db: Db, ws: Pick<Workspace, "orgId" | "proje
   const existing = (await nodeSurfaces(db, ws.orgId, [nodeId])).get(nodeId);
   if (existing) return existing;
   const [node] = await db
-    .select({ id: schema.designNodes.id, name: schema.designNodes.name })
+    .select({ id: schema.designNodes.id, name: schema.designNodes.name, linkedNodeId: schema.designNodes.linkedNodeId })
     .from(schema.designNodes)
     .where(and(eq(schema.designNodes.id, nodeId), eq(schema.designNodes.orgId, ws.orgId)));
   if (!node) throw new UserFacingError("That screen isn't in this workspace.");
   const name = node.name.trim();
-  let [surface] = await db
-    .select({ id: schema.productSurfaces.id })
-    .from(schema.productSurfaces)
-    .where(and(eq(schema.productSurfaces.projectId, ws.projectId), sql`lower(${schema.productSurfaces.name}) = ${name.toLowerCase()}`))
-    .limit(1);
+  // Sample screens never share numbers with real ones, whatever their names.
+  const sample = await isSampleNode(db, node.id, node.linkedNodeId);
+  let [surface] = sample
+    ? []
+    : await db
+        .select({ id: schema.productSurfaces.id })
+        .from(schema.productSurfaces)
+        .where(
+          and(
+            eq(schema.productSurfaces.projectId, ws.projectId),
+            sql`lower(${schema.productSurfaces.name}) = ${name.toLowerCase()}`,
+            sql`not exists (
+              select 1 from ${schema.mappings} m
+              join ${schema.designNodes} n on n.id = m.design_node_id
+              left join ${schema.designNodes} l on l.id = n.linked_node_id
+              join ${schema.designSources} s on s.id = n.source_id
+              left join ${schema.designSources} ls on ls.id = l.source_id
+              where m.surface_id = ${schema.productSurfaces.id}
+                and (s.external_key like ${`${DEMO_FILE_PREFIX}%`} or ls.external_key like ${`${DEMO_FILE_PREFIX}%`}))`,
+          ),
+        )
+        .limit(1);
   surface ??= (
     await db.insert(schema.productSurfaces).values({ orgId: ws.orgId, projectId: ws.projectId, name }).returning({ id: schema.productSurfaces.id })
   )[0];
@@ -93,6 +116,17 @@ export async function ensureSurface(db: Db, ws: Pick<Workspace, "orgId" | "proje
     })
     .onConflictDoNothing();
   return surface!.id;
+}
+
+/** A screen of the sample data, or a step that shows one. */
+async function isSampleNode(db: Db, nodeId: string, linkedNodeId: string | null) {
+  const ids = [nodeId, ...(linkedNodeId ? [linkedNodeId] : [])];
+  const rows = await db
+    .select({ key: schema.designSources.externalKey })
+    .from(schema.designNodes)
+    .innerJoin(schema.designSources, eq(schema.designSources.id, schema.designNodes.sourceId))
+    .where(inArray(schema.designNodes.id, ids));
+  return rows.some((r) => r.key.startsWith(DEMO_FILE_PREFIX));
 }
 
 /* ---------------- Steps of a flow ---------------- */
@@ -199,15 +233,34 @@ async function latestDay(db: Db, orgId: string, surfaceIds: string[]) {
   return r?.d ?? null;
 }
 
-/** Daily or monthly: monthly sheets put every value on the 1st of its month. */
-async function granularityOf(db: Db, orgId: string, surfaceIds: string[], anchor: string): Promise<Granularity> {
-  if (!anchor.endsWith("-01") || !surfaceIds.length) return "day";
+/** The months with numbers when the data is monthly, else null. */
+async function monthlyDays(db: Db, orgId: string, surfaceIds: string[], anchor: string): Promise<string[] | null> {
+  if (!anchor.endsWith("-01") || !surfaceIds.length) return null;
   const rows = await db
     .selectDistinct({ day: schema.surfaceMetrics.day })
     .from(schema.surfaceMetrics)
-    .where(and(eq(schema.surfaceMetrics.orgId, orgId), inArray(schema.surfaceMetrics.surfaceId, surfaceIds), gte(schema.surfaceMetrics.day, addDays(anchor, -400))))
+    .where(and(eq(schema.surfaceMetrics.orgId, orgId), inArray(schema.surfaceMetrics.surfaceId, surfaceIds), gte(schema.surfaceMetrics.day, addDays(anchor, -1100))))
     .limit(60);
-  return looksMonthly(rows.map((r) => r.day)) ? "month" : "day";
+  const days = rows.map((r) => r.day);
+  return looksMonthly(days) ? days.sort() : null;
+}
+
+export interface PeriodOpts {
+  days?: number;
+  /** Monthly data: one month, "YYYY-MM". */
+  month?: string | null;
+  today?: string;
+}
+
+/** The period to show: the latest data, or for monthly data the latest whole month (or the one asked for). */
+async function resolvePeriod(db: Db, orgId: string, surfaceIds: string[], opts: PeriodOpts) {
+  const days = Math.min(Math.max(opts.days ?? 30, 1), 365);
+  const latest = await latestDay(db, orgId, surfaceIds);
+  if (!latest) return null;
+  const months = await monthlyDays(db, orgId, surfaceIds, latest);
+  if (!months) return { anchor: latest, granularity: "day" as Granularity, ...periodWindow(latest, "day", days), monthList: [] as string[], partial: null, picked: false };
+  const m = monthAnchor(months, opts.today ?? new Date().toISOString().slice(0, 10), opts.month);
+  return { anchor: m.anchor, granularity: "month" as Granularity, ...periodWindow(m.anchor, "month", m.picked ? 30 : days), monthList: months, partial: m.partial, picked: m.picked };
 }
 
 async function metricRows(db: Db, orgId: string, surfaceIds: string[], from: string, to: string): Promise<MetricRow[]> {
@@ -257,6 +310,14 @@ export interface FlowAnalytics {
   trendPlatform: string;
   markers: { day: string; ideaId: string; statement: string; stepName: string }[];
   segments: string[];
+  /** Monthly data: the months with numbers, newest first ("YYYY-MM-01"). */
+  monthsAvailable: string[];
+  /** Monthly data: the current calendar month, still filling up. */
+  partialMonth: string | null;
+  /** Monthly data: the single month shown ("YYYY-MM"), when the period is one month. */
+  month: string | null;
+  /** Numbers that aren't people on a step: ticket sizes, fee %, side ratios. */
+  metrics: FlowMetric[];
 }
 
 /**
@@ -268,7 +329,7 @@ export async function flowAnalytics(
   db: Db,
   orgId: string,
   flow: FlowDetail,
-  opts: { days?: number; pathId?: string | null; platform?: string | null } = {},
+  opts: PeriodOpts & { pathId?: string | null; platform?: string | null } = {},
 ): Promise<FlowAnalytics> {
   const days = Math.min(Math.max(opts.days ?? 30, 1), 365);
   const paths = await listPaths(db, orgId, flow.id);
@@ -282,12 +343,11 @@ export async function flowAnalytics(
   const empty: FlowAnalytics = {
     hasData: false, anchor: null, from: null, to: null, days, granularity: "day", months: null, path, paths, steps, funnel: null, platforms: [], byPlatform: [],
     previousConversion: null, change: null, biggestDrop: null, outliers: [], trend: [], trendPlatform: "all", markers: [], segments: [],
+    monthsAvailable: [], partialMonth: null, month: null, metrics: [],
   };
-  const anchor = await latestDay(db, orgId, surfaceIds);
-  if (!anchor) return empty;
-
-  const granularity = await granularityOf(db, orgId, surfaceIds, anchor);
-  const { from, prevFrom, prevTo, months } = periodWindow(anchor, granularity, days);
+  const period = await resolvePeriod(db, orgId, surfaceIds, opts);
+  if (!period) return { ...empty, metrics: await flowMetricsFor(db, orgId, flow.id, null) };
+  const { anchor, granularity, from, prevFrom, prevTo, months } = period;
   const raw = await metricRows(db, orgId, surfaceIds, prevFrom, anchor);
   const segments = [...new Set(raw.map((r) => r.segment).filter((x) => x && !isVariantSegment(x)))].sort();
   const daily = dailyValues(raw, path?.segment ?? null);
@@ -343,6 +403,10 @@ export async function flowAnalytics(
     trendPlatform,
     markers,
     segments,
+    monthsAvailable: [...period.monthList].reverse(),
+    partialMonth: period.partial,
+    month: granularity === "month" && months === 1 ? anchor.slice(0, 7) : null,
+    metrics: await flowMetricsFor(db, orgId, flow.id, { granularity, from, to: anchor, prevFrom, prevTo }),
   };
 }
 
@@ -376,9 +440,9 @@ export async function flowSummaries(db: Db, orgId: string, days = 30): Promise<R
     const keyed = m.main.map((id) => ({ key: id, surfaceId: surfaceOf.get(id) ?? null }));
     // Each flow's period ends on its own latest data (flows fed by different sheets differ).
     const surfaceIds = [...new Set(keyed.map((k) => k.surfaceId).filter((x): x is string => !!x))];
-    const anchor = await latestDay(db, orgId, surfaceIds);
-    if (!anchor) continue;
-    const w = periodWindow(anchor, await granularityOf(db, orgId, surfaceIds, anchor), days);
+    const w = await resolvePeriod(db, orgId, surfaceIds, { days });
+    if (!w) continue;
+    const anchor = w.anchor;
     const daily = dailyValues(await metricRows(db, orgId, surfaceIds, w.prevFrom, anchor), null);
     const totals = totalsBetween(daily, w.from, anchor);
     const prev = totalsBetween(daily, w.prevFrom, w.prevTo);
@@ -422,6 +486,8 @@ export interface ImportSummary {
   skippedDates: number;
   /** Google Sheets: the tabs read. */
   tabs?: string[];
+  /** Other numbers found (ticket sizes, fee %, side ratios). */
+  metrics?: string[];
 }
 
 async function loadImport(db: Db, orgId: string, importId: string) {
@@ -570,7 +636,7 @@ export async function syncSheet(deps: ServiceDeps, ws: Pick<Workspace, "orgId" |
     const settings = imp.settings as ImportSettings;
     const csv = workbookCsv(wb, settings.skipTabs ?? []);
     checkCsv(csv);
-    const summary = await writePoints(deps, ws as Workspace, userId, csv, settings);
+    const summary = await writePoints(deps, ws as Workspace, userId, csv, settings, { importId: imp.id, flowId: imp.flowId });
     await deps.db
       .update(schema.metricImports)
       .set({ summary, appliedAt: new Date(), lastSyncError: null, sourceName: wb.title ?? imp.sourceName })
@@ -720,8 +786,10 @@ async function writePoints(
   userId: string | undefined,
   csv: string,
   settings: ImportSettings,
+  target: { importId: string; flowId: string },
 ): Promise<ImportSummary> {
-  const rows = keepTabs(readRows(csv), settings.skipTabs);
+  const raw = keepTabs(parseCsv(csv), settings.skipTabs);
+  const rows = expandRateColumns(raw);
   const headers = rows.length ? Object.keys(rows[0]!) : [];
   const mapping = sanitizeMapping(settings.mapping, headers);
   if (mapping.format === "long" ? !mapping.step || (!mapping.value && !mapping.platformColumns?.length) : !mapping.steps.length) {
@@ -758,6 +826,7 @@ async function writePoints(
         set: { users: sql.raw("excluded.users") },
       });
   }
+  const metrics = await writeFlowMetrics(deps.db, ws.orgId, target, raw, rows, mapping, settings);
   const days = [...new Set(list.map((v) => v.day))].sort();
   const labels = [...new Set(points.map((p) => p.label))];
   return {
@@ -771,8 +840,113 @@ async function writePoints(
     variants: [...new Set(list.map((v) => v.segment).filter(isVariantSegment).map((x) => x.slice(3)))].sort(),
     unmatched: labels.filter((l) => !surfaceByLabel.has(l)),
     skippedDates: badDates.length,
+    metrics,
     ...(headers.includes(TAB_COLUMN) ? { tabs: [...new Set(rows.map((r) => r[TAB_COLUMN] ?? ""))] } : {}),
   };
+}
+
+/**
+ * Keep the data's other numbers (ticket sizes, fee %, side ratios) for the flow, one value per
+ * day: averaged across rows for amounts and percents, added up for counts. Replaces what the
+ * same import saved before.
+ */
+async function writeFlowMetrics(
+  db: Db,
+  orgId: string,
+  target: { importId: string; flowId: string },
+  raw: Record<string, string>[],
+  rows: Record<string, string>[],
+  mapping: ColumnMapping,
+  settings: ImportSettings,
+) {
+  // A step column nobody matched to a screen is still a number worth showing, so only matched ones count as used.
+  const mapped = (l: string) => !!settings.labelMap[l];
+  const used = [mapping.date, mapping.platform, mapping.segment, mapping.variant, ...(mapping.format === "wide" ? mapping.steps.filter(mapped) : [mapping.step, mapping.value, ...(mapping.platformColumns ?? [])])]
+    .filter((x): x is string => !!x);
+  const labels = Object.keys(settings.labelMap).filter(mapped);
+  // Long data has one row per step: its other columns aren't about the flow as a whole.
+  const defs = mapping.format === "wide" && raw.length === rows.length ? sheetMetrics(raw, labels, used) : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const values: (typeof schema.flowMetrics.$inferInsert)[] = [];
+  defs.forEach((d, position) => {
+    const byDay = new Map<string, number[]>();
+    raw.forEach((r, i) => {
+      const day = mapping.date ? parseDay(rows[i]![mapping.date] ?? "", settings.dateFormat) : today;
+      const v = metricValue(r[d.column], d.unit, d.column, raw);
+      if (!day || Number.isNaN(v)) return;
+      byDay.set(day, [...(byDay.get(day) ?? []), v]);
+    });
+    const nodeId = d.attach ? (settings.labelMap[d.attach] ?? null) : null;
+    for (const [day, vs] of byDay) {
+      const value = d.unit === "number" ? vs.reduce((a, b) => a + b, 0) : vs.reduce((a, b) => a + b, 0) / vs.length;
+      values.push({ importId: target.importId, orgId, flowId: target.flowId, name: d.name, unit: d.unit, nodeId: nodeId && nodeId !== NEW_STEP ? nodeId : null, position, day, value });
+    }
+  });
+  await db.delete(schema.flowMetrics).where(eq(schema.flowMetrics.importId, target.importId));
+  for (let i = 0; i < values.length; i += 500) await db.insert(schema.flowMetrics).values(values.slice(i, i + 500)).onConflictDoNothing();
+  return defs.map((d) => d.name);
+}
+
+export interface FlowMetric {
+  name: string;
+  unit: MetricUnit;
+  /** The step it describes, if any. */
+  nodeId: string | null;
+  /** In the period (averaged for amounts and percents, added up for counts); null without data then. */
+  value: number | null;
+  previous: number | null;
+  /** One value per month (monthly data) or day, oldest first, up to the period's end. */
+  series: { day: string; value: number }[];
+}
+
+/** The flow's other numbers for a period, with the period before and a short history. */
+async function flowMetricsFor(
+  db: Db,
+  orgId: string,
+  flowId: string,
+  period: { granularity: Granularity; from: string; to: string; prevFrom: string; prevTo: string } | null,
+): Promise<FlowMetric[]> {
+  if (!period) return [];
+  const rows = await db
+    .select({
+      importId: schema.flowMetrics.importId,
+      name: schema.flowMetrics.name,
+      unit: schema.flowMetrics.unit,
+      nodeId: schema.flowMetrics.nodeId,
+      position: schema.flowMetrics.position,
+      day: schema.flowMetrics.day,
+      value: schema.flowMetrics.value,
+      appliedAt: schema.metricImports.appliedAt,
+    })
+    .from(schema.flowMetrics)
+    .innerJoin(schema.metricImports, eq(schema.metricImports.id, schema.flowMetrics.importId))
+    .where(and(eq(schema.flowMetrics.orgId, orgId), eq(schema.flowMetrics.flowId, flowId), lte(schema.flowMetrics.day, period.to)))
+    .orderBy(asc(schema.metricImports.appliedAt), asc(schema.flowMetrics.position));
+  // The newest import wins when two have the same metric.
+  const latest = new Map<string, string>();
+  for (const r of rows) latest.set(r.name, r.importId);
+  const out = new Map<string, FlowMetric & { points: Map<string, number> }>();
+  for (const r of rows) {
+    if (latest.get(r.name) !== r.importId) continue;
+    const m = out.get(r.name) ?? { name: r.name, unit: r.unit as MetricUnit, nodeId: r.nodeId, value: null, previous: null, series: [], points: new Map() };
+    m.points.set(r.day, r.value);
+    out.set(r.name, m);
+  }
+  const over = (points: Map<string, number>, unit: MetricUnit, from: string, to: string) => {
+    const vs = [...points].filter(([d]) => d >= from && d <= to).map(([, v]) => v);
+    if (!vs.length) return null;
+    const sum = vs.reduce((a, b) => a + b, 0);
+    return unit === "number" ? sum : sum / vs.length;
+  };
+  return [...out.values()].map(({ points, ...m }) => ({
+    ...m,
+    value: over(points, m.unit, period.from, period.to),
+    previous: over(points, m.unit, period.prevFrom, period.prevTo),
+    series: [...points]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(period.granularity === "month" ? -12 : -30)
+      .map(([day, value]) => ({ day, value })),
+  }));
 }
 
 /** Save the numbers with the chosen columns and screens. */
@@ -802,7 +976,7 @@ export async function applyImport(
   );
   if (!Object.values(labelMap).some(Boolean)) throw new UserFacingError("Match at least one step in the data to a screen.");
   const clean = { ...settings, labelMap };
-  const summary = await writePoints(deps, ws, userId, imp.pendingCsv, clean);
+  const summary = await writePoints(deps, ws, userId, imp.pendingCsv, clean, { importId: imp.id, flowId: imp.flowId });
   await deps.db
     .update(schema.metricImports)
     .set({ status: "done", settings: clean, summary, pendingCsv: null, appliedAt: new Date(), autoSync: imp.source === "sheets" && opts.autoSync !== false })
@@ -835,7 +1009,7 @@ export async function syncTableau(deps: ServiceDeps, ws: Workspace, userId: stri
   if (!last?.sourceRef || !last.settings) throw new UserFacingError("Import a Tableau view for this flow first.");
   const csv = await downloadTableauView(deps, ws.orgId, last.sourceRef);
   checkCsv(csv);
-  const summary = await writePoints(deps, ws, userId, csv, last.settings as ImportSettings);
+  const summary = await writePoints(deps, ws, userId, csv, last.settings as ImportSettings, { importId: last.id, flowId });
   await deps.db.update(schema.metricImports).set({ summary, appliedAt: new Date() }).where(eq(schema.metricImports.id, last.id));
   return { summary, viewName: last.sourceName };
 }

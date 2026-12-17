@@ -408,3 +408,21 @@ export const pluginPairings = pgTable("plugin_pairings", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("plugin_pairings_user_code").on(t.userCode)]);
+
+/**
+ * Numbers in a flow's data that aren't people on a step: average ticket size, fee %, a side
+ * ratio such as "Experian / Reg Done". One value per day (monthly sheets: the 1st of the month).
+ */
+export const flowMetrics = pgTable("flow_metrics", {
+  importId: uuid("import_id").notNull().references(() => metricImports.id, { onDelete: "cascade" }),
+  orgId: orgId(),
+  flowId: uuid("flow_id").notNull().references(() => flows.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  /** "money", "percent" (stored as a fraction) or "number". */
+  unit: text("unit").notNull(),
+  /** The step it describes (by its design node), when the name points at one. */
+  nodeId: uuid("node_id"),
+  position: integer("position").notNull().default(0),
+  day: date("day", { mode: "string" }).notNull(),
+  value: doublePrecision("value").notNull(),
+}, (t) => [primaryKey({ columns: [t.importId, t.name, t.day] }), index("flow_metrics_flow").on(t.flowId)]);
