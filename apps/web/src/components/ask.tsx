@@ -133,7 +133,7 @@ function TurnView({ turn, onAsk }: { turn: Turn; onAsk: (q: string) => void }) {
 
       {turn.error && <p className="mt-3 text-sm text-danger">{turn.error}</p>}
 
-      {r && r.sources.length === 0 && (
+      {r && !r.answer && r.sources.length === 0 && (
         <div className="mt-3 text-sm text-muted">
           <p>Nothing in this workspace talks about that yet.</p>
           <p className="mt-2">

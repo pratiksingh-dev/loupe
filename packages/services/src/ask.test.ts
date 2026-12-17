@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { schema, type Db } from "@loupe/db";
 import { createTestDb } from "@loupe/db/testing";
-import { askCorpus, askLoupe, askStarters, createSampleResearch, getOrCreateWorkspace, rankSources, terms, type AskSource, type Workspace } from "./index.js";
+import { askCorpus, askLoupe, askStarters, isSmallTalk, createSampleResearch, getOrCreateWorkspace, rankSources, terms, type AskSource, type Workspace } from "./index.js";
 
 const TODAY = "2026-12-18";
 const cfg = { apiKey: "test", baseUrl: "https://ai.test/v1", model: "m" };
@@ -30,7 +30,7 @@ describe("Ask Loupe", () => {
     expect(f.href).toMatch(/^\/research\/studies\/.+#finding-1$/);
     expect(f.text).toContain('"It just said upload failed.');
     const funnel = corpus.find((s) => s.kind === "funnel" && s.flowName === "Loan application")!;
-    expect(funnel.text).toMatch(/% of people who start finish/);
+    expect(funnel.text).toMatch(/% of people who start the flow finish it/);
   });
 
   it("stems words and ranks what the question is about first", () => {
@@ -71,6 +71,18 @@ describe("Ask Loupe", () => {
     await expect(askLoupe(db, ws.orgId, cfg, " ? ", { corpus })).rejects.toThrow("Ask a question");
     const none = await askLoupe(db, ws.orgId, cfg, "zebra quantum", { corpus, fetchImpl: (() => { throw new Error("should not call AI"); }) as unknown as typeof fetch });
     expect(none).toMatchObject({ answer: null, sources: [] });
+  });
+
+  it("answers small talk with an intro and starters instead of 'nothing found'", async () => {
+    const noAi = (() => { throw new Error("should not call AI"); }) as unknown as typeof fetch;
+    for (const q of ["hi how are you", "Hello!", "thanks", "what can you do?"]) {
+      expect(isSmallTalk(q)).toBe(true);
+      const res = await askLoupe(db, ws.orgId, cfg, q, { corpus, fetchImpl: noAi });
+      expect(res.answer).toMatch(/^Hi! I answer questions about your product/);
+      expect(res.sources).toEqual([]);
+      expect(res.followUps.length).toBeGreaterThan(0);
+    }
+    expect(isSmallTalk("Why do people leave at Upload PAN?")).toBe(false);
   });
 
   it("suggests starter questions from the workspace", async () => {

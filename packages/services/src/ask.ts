@@ -171,16 +171,16 @@ export async function askCorpus(db: Db, orgId: string, opts: { maxFlows?: number
     try {
       const a = await assistantGetFunnel(ctx, { flowId: f.id, days: 30 });
       if (!a.hasNumbers || !("funnel" in a) || !a.funnel) continue;
-      const steps = a.funnel.steps.map((s) => `${s.name} ${s.users} people${s.leaveHerePct != null ? `, ${s.leaveHerePct}% leave here` : ""}`).join("; ");
+      const steps = a.funnel.steps.map((s) => `${s.name} ${s.users ?? "?"} people${s.leaveHerePct != null ? ` (${s.leaveHerePct}% of them don't reach the next step)` : ""}`).join("; ");
       const platforms = a.byPlatform.map((p) => `${p.platform} ${p.conversionPct}%`).join(", ");
       out.push({
         kind: "funnel",
         title: `${f.name} funnel`,
         text: [
-          `Numbers for the ${f.name} flow, ${a.period.from} to ${a.period.to}: ${a.funnel.conversionPct}% of people who start finish`,
+          `Numbers for the ${f.name} flow, ${a.period.from} to ${a.period.to}: ${a.funnel.conversionPct}% of people who start the flow finish it`,
           a.changePts != null ? ` (${a.changePts > 0 ? "+" : ""}${a.changePts} pts vs the period before)` : "",
           `. Steps: ${steps}.`,
-          a.biggestDrop ? ` Biggest drop: ${a.biggestDrop.name}, ${a.biggestDrop.drop}% leave.` : "",
+          a.biggestDrop ? ` Biggest drop: ${a.biggestDrop.drop}% of people who reach ${a.biggestDrop.name} don't reach the next step.` : "",
           platforms ? ` By platform: ${platforms}.` : "",
           a.shippedChanges.length ? ` Shipped changes: ${a.shippedChanges.map((c) => `${c.date} ${c.change}${c.step ? ` (${c.step})` : ""}`).join("; ")}.` : "",
         ].join(""),
@@ -304,6 +304,9 @@ export async function askLoupe(
   const corpus = opts.corpus ?? (await askCorpus(db, orgId));
   const found = rankSources(q, corpus);
   const ai = aiEnabled(cfg);
+  if (!found.length && isSmallTalk(q)) {
+    return { question: q, answer: INTRO, sources: [], followUps: await askStarters(db, orgId), ai };
+  }
   if (!ai || !found.length) return { question: q, answer: null, sources: found, followUps: [], ai };
 
   // Keep the prompt inside free-tier limits (~4k tokens of sources).
@@ -337,6 +340,19 @@ export async function askLoupe(
     followUps: parsed.data.followUps.slice(0, 3),
     ai,
   };
+}
+
+const INTRO =
+  "Hi! I answer questions about your product using your team's own research, quick notes, A/B tests and funnel numbers — and link every point to where it came from. Ask about a flow or a step, like why people leave somewhere or what we've learned about a kind of user. Some questions to start with:";
+
+/** Greetings, thanks and "what can you do" — no point searching for those. */
+export function isSmallTalk(q: string) {
+  const t = q.toLowerCase().replace(/[^a-z' ]/g, " ").replace(/\s+/g, " ").trim();
+  return (
+    !terms(q).length ||
+    /^(hi|hii+|hello|hey|yo|hola|namaste|good (morning|afternoon|evening)|thanks?( you)?|thank u|ok(ay)?|cool|nice|great|bye)\b/.test(t) ||
+    /\b(how are you|who are you|what are you|what can you do|how do(es)? (this|it|you) work|help me|what do you do)\b/.test(t)
+  );
 }
 
 /** Questions to start from, based on what this workspace actually has. */
